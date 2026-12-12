@@ -1,0 +1,139 @@
+/* The Snap backend against fake-snapd.py. */
+using SolusSM;
+using SolusSM.Test;
+
+class Sink : Object, ProgressSink {
+    public GenericArray<string> files = new GenericArray<string> ();
+    public double last = 0;
+    public void set_phase (Phase p) {}
+    public void set_progress (double f) { last = f; }
+    public GenericArray<string> items = new GenericArray<string> ();
+    public void set_current_item (string? s) { if (s != null) items.add (s); }
+    public void log_line (string l) {}
+    public void item_started (string n, int64 t) { files.add ("start " + n); }
+    public void item_finished (string n) { files.add ("done " + n); }
+}
+
+Package? named (GenericArray<Package> l, string id) {
+    foreach (var p in l) if (p.pkg_ref.id == id) return p;
+    return null;
+}
+
+async void run (string socket) {
+    var be = new Snap.SnapBackend (socket, "/nonexistent");
+    be.poll_ms = 10;
+    check (be.is_available (), "socket found");
+    try {
+        yield be.load ();
+        var inst = yield be.list_installed ();
+        check (inst.length == 2, "firefox + core22 installed: %u".printf (inst.length));
+        var ff = named (inst, "firefox");
+        check (ff != null && ff.name == "Firefox" && ff.source == SourceKind.SNAP, "store title as name");
+        check (ff.state == PackageState.UPDATABLE && ff.installed_version == "140.0" && ff.available_version == "141.0",
+               "update 140.0 -> 141.0");
+        check (ff.origin == "Snap Store · Mozilla", "origin with publisher: " + ff.origin);
+        check (ff.download_size == 25000000, "download size from the store");
+
+        var ups = yield be.list_updates ();
+        check (ups.length == 1 && ups[0].pkg_ref.id == "firefox", "one update");
+
+        var hits = yield be.search ("music");
+        check (hits.length == 1 && hits[0].pkg_ref.id == "spotify" && hits[0].state == PackageState.AVAILABLE,
+               "search by summary (chunked reply)");
+        check ((yield be.search ("nothing-like-this")).length == 0, "no results is not an error");
+
+        var d = yield be.get_details (new PackageRef ("snap", "spotify"));
+        check (d.developer == "Spotify ✓", "verified publisher: " + (d.developer ?? "null"));
+        check (d.screenshots.length == 1 && d.screenshots[0].has_suffix ("spotify-1.png"), "screenshots from media");
+        check (d.homepage == "https://example.org/spotify" && d.license == "MPL-2.0", "website + license");
+        bool classic_fact = false;
+        foreach (var f in d.facts) classic_fact |= f.kind == FactKind.CONFINEMENT && f.value == "classic";
+        check (classic_fact, "confinement fact");
+
+        var est = yield be.get_maintenance_tasks ()[0].estimate ();
+        check (est.items.length == 1 && est.reclaimable_bytes == 30000000, "one old firefox revision, 30 MB");
+
+        // Install a classic snap: the plan warns, the request says classic.
+        var plan = yield be.plan ({ new PackageAction (ActionKind.INSTALL, new PackageRef ("snap", "spotify")) });
+        check (plan.to_install.length == 1 && !plan.needs_root, "install plan, no root of ours");
+        check (plan.warnings.length == 1 && plan.warnings[0].kind == WarningKind.FULL_SYSTEM_ACCESS, "classic warning");
+        var sink = new Sink ();
+        yield be.execute (plan, sink);
+        check (sink.files.length == 2 && sink.files[0] == "start Spotify" && sink.files[1] == "done Spotify",
+               "download shown as a file row");
+        bool bytes = false;
+        foreach (var it in sink.items) if (it == "Spotify  %s of %s".printf (format_size (1000), format_size (3000))) bytes = true;
+        check (bytes, "download bytes on the item line");
+        check (sink.last > 0.99, "finished at 100%");
+        check (named (yield be.list_installed (), "spotify") != null, "spotify installed after the change");
+
+        // Refresh firefox: the update goes away.
+        plan = yield be.plan ({ new PackageAction (ActionKind.UPGRADE, new PackageRef ("snap", "firefox")) });
+        yield be.execute (plan, new Sink ());
+        check ((yield be.list_updates ()).length == 0, "no updates after refresh");
+
+        // Remove old revisions (now two: 6000 and 5900 -> keeps the newest disabled one only).
+        var task = be.get_maintenance_tasks ()[0];
+        est = yield task.estimate ();
+        check (est.items.length == 1, "one old revision after refresh");
+        yield task.run (new Sink ());
+        est = yield task.estimate ();
+        check (est.items.length == 0, "old revisions removed");
+
+        // Remove a snap.
+        plan = yield be.plan ({ new PackageAction (ActionKind.REMOVE, new PackageRef ("snap", "spotify")) });
+        check (plan.disk_delta < 0, "removing frees space");
+        yield be.execute (plan, new Sink ());
+        check (named (yield be.list_installed (), "spotify") == null, "spotify removed");
+
+        // snapd refusing (polkit canceled) is NOT_AUTHORIZED.
+        try {
+            var bad = new Package (new PackageRef ("snap", "denied"), SourceKind.SNAP, "denied");
+            var p2 = new Plan ("snap");
+            p2.to_remove.add (bad);
+            yield be.execute (p2, new Sink ());
+            check (false, "denied change should throw");
+        } catch (BackendError.NOT_AUTHORIZED e) {
+        } catch (Error e) {
+            check (false, "wrong error for denied: " + e.message);
+        }
+
+        var log = yield be.client.get_json ("/v2/_log");
+        bool interaction = false, classic = false;
+        log.array ().foreach_element ((a, i, n) => {
+            var l = n.get_string ();
+            if ("interaction=true" in l) interaction = true;
+            if ("spotify" in l && "\"classic\": true" in l) classic = true;
+        });
+        check (interaction, "requests allow polkit interaction");
+        check (classic, "classic flag sent for spotify");
+    } catch (Error e) {
+        check (false, "threw: " + e.message);
+    }
+}
+
+int main (string[] args) {
+    // args: python, fake-snapd.py. The socket goes in a short temporary directory:
+    // a Unix socket path is limited to 108 bytes, and build directories can be deeper.
+    string dir;
+    try { dir = DirUtils.make_tmp ("solus-sm-snap-XXXXXX"); } catch (Error e) { print ("%s\n", e.message); return 1; }
+    var socket = Path.build_filename (dir, "snapd.socket");
+    Subprocess server;
+    try {
+        server = new Subprocess (SubprocessFlags.STDOUT_PIPE, args[1], args[2], socket);
+        var line = new DataInputStream (server.get_stdout_pipe ()).read_line ();
+        if (line != "ready") { print ("fake snapd did not start\n"); return 1; }
+    } catch (Error e) {
+        print ("starting fake snapd: %s\n", e.message);
+        return 1;
+    }
+    var loop = new MainLoop ();
+    // Fail with a message instead of meson's bare TIMEOUT if a request hangs.
+    Timeout.add_seconds (20, () => { check (false, "stuck (a snapd request never finished)"); loop.quit (); return Source.REMOVE; });
+    run.begin (socket, () => loop.quit ());
+    loop.run ();
+    server.force_exit ();
+    FileUtils.remove (socket);
+    DirUtils.remove (dir);
+    return finish ("snap");
+}

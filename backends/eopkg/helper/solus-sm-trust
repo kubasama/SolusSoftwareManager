@@ -1,0 +1,25 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""
+solus-sm-trust runs solus-sm-helper for requests that add software from
+outside the Solus repository: repository changes, Third Party builds
+and package files.
+
+Its polkit action (org.solus-sm.trust) asks for the password every time,
+while the helper's own action remembers it for a few minutes. The helper
+refuses these requests unless started through here. It takes the same
+flags and reads the request from stdin.
+"""
+import importlib.machinery
+import importlib.util
+import os
+import sys
+
+# Runs as root: never write bytecode caches next to the helper.
+sys.dont_write_bytecode = True
+here = os.path.dirname(os.path.realpath(__file__))
+loader = importlib.machinery.SourceFileLoader("solus_sm_helper", os.path.join(here, "solus-sm-helper"))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+helper = importlib.util.module_from_spec(spec)
+loader.exec_module(helper)
+sys.exit(helper.main(sys.argv, trusted=True))

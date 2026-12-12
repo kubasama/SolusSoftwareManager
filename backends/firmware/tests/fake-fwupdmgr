@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""A fake fwupdmgr with two updatable devices, one applied on restart.
+FAKE_FWUPD_STATE=<file> stores which devices were updated.
+FAKE_FWUPD_FAIL=1 makes `update` fail."""
+import json
+import os
+import sys
+
+state_file = os.environ.get("FAKE_FWUPD_STATE", "")
+done = set(open(state_file).read().split()) if state_file and os.path.exists(state_file) else set()
+
+DEVICES = [
+    {"Name": "System Firmware", "DeviceId": "a45df35ac0e948ee180fe216a5f703f32dda163f", "Plugin": "uefi_capsule",
+     "Vendor": "LENOVO", "Version": "0.1.42", "Icons": ["computer"],
+     "Flags": ["internal", "updatable", "require-ac", "needs-reboot"],
+     "Releases": [{"Version": "0.1.46", "Summary": "Lenovo ThinkPad X1 System Firmware", "RemoteId": "lvfs",
+                   "Description": "<p>Security fixes:</p><ul><li>CVE-2026-1234</li><li>Better battery life</li></ul>",
+                   "Size": 33554432, "License": "LicenseRef-proprietary", "Flags": ["is-upgrade"], "Urgency": "high"}]},
+    {"Name": "USB-C Dock", "DeviceId": "e1f2c3d4b5a6978877665544332211ffeeddccbb", "Plugin": "vli",
+     "Vendor": "Dell", "Version": "01.00.10", "Icons": ["audio-card"],
+     "Flags": ["updatable", "usable-during-update"],
+     "Releases": [{"Version": "01.00.14", "Summary": "Dock firmware", "RemoteId": "lvfs",
+                   "Description": "<p>Fixes display flicker.</p>", "Size": 1048576, "Flags": ["is-upgrade"]}]},
+]
+
+# Up to date: listed by get-devices only.
+CURRENT = [
+    {"Name": "Samsung SSD 980", "DeviceId": "0011223344556677889900aabbccddeeff001122", "Plugin": "nvme",
+     "Vendor": "Samsung", "Version": "3B4QFXO7", "Icons": ["drive-harddisk"], "Flags": ["internal", "updatable"]},
+    {"Name": "Webcam", "DeviceId": "99887766554433221100ffeeddccbbaa99887766", "Plugin": "uvc",
+     "Vendor": "Logitech", "Version": "1.2", "Flags": ["usable-during-update"]},   # not updatable: not listed
+]
+REMOTES = ["vendor-directory", "lvfs-embargo", "lvfs-testing", "lvfs"]
+TITLES = {"vendor-directory": "Vendor (Automatic)", "lvfs-embargo": "Linux Vendor Firmware Service (embargo)",
+          "lvfs-testing": "Linux Vendor Firmware Service (testing)", "lvfs": "Linux Vendor Firmware Service"}
+off = {"lvfs-embargo", "lvfs-testing"}
+for line in sorted(done):
+    if line.startswith("enable:"): off.discard(line[7:])
+    if line.startswith("disable:"): off.add(line[8:])
+
+args = sys.argv[1:]
+cmd = args[0] if args else ""
+if cmd == "get-updates":
+    devs = [d for d in DEVICES if d["DeviceId"] not in done]
+    if not devs:
+        print("No updatable devices")
+        sys.exit(2)
+    print(json.dumps({"Devices": devs}, indent=2))
+elif cmd == "get-devices":
+    devs = [dict(d, Releases=[]) if d["DeviceId"] in done else d for d in DEVICES] + CURRENT
+    print(json.dumps({"Devices": devs}, indent=2))
+elif cmd == "get-remotes":
+    # Enabled as a string, as some fwupd versions print it.
+    print(json.dumps({"Remotes": [{"Id": r, "Title": TITLES[r], "Enabled": "false" if r in off else "true",
+                                   "Kind": "download"} for r in REMOTES]}))
+elif cmd in ("enable-remote", "disable-remote"):
+    assert "--assume-yes" in args, args
+    if state_file:
+        with open(state_file, "a") as f:
+            f.write(("enable:" if cmd == "enable-remote" else "disable:") + args[1] + "\n")
+    print("Successfully modified remote")
+elif cmd == "refresh":
+    print("Downloading…             [***************************************]")
+    print("Successfully downloaded new metadata: 2 local devices supported")
+elif cmd == "update":
+    dev = args[1]
+    assert "--assume-yes" in args and "--no-reboot-check" in args, args
+    if os.environ.get("FAKE_FWUPD_FAIL"):
+        print("failed to write-firmware: device busy", file=sys.stderr)
+        sys.exit(1)
+    print("Decompressing…           [***************************************]\rWriting…                 [***************************************]")
+    print("Successfully installed firmware")
+    if state_file:
+        with open(state_file, "a") as f:
+            f.write(dev + "\n")
+else:
+    print("unknown command", file=sys.stderr)
+    sys.exit(1)

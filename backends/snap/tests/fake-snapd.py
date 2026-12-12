@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""A fake snapd with the parts of the REST API that solus-sm uses.
+
+Usage: fake-snapd.py <socket path>
+
+Changes finish after three polls. A snap named "denied" fails with 403.
+/v2/find replies are chunked to test the client's decoding.
+"""
+import json, os, sys, socketserver, http.server, urllib.parse
+
+def snap(name, version, revision, title, summary, status="active", type_="app", size=50_000_000,
+         confinement="strict", publisher="Mozilla"):
+    return {"name": name, "version": version, "revision": str(revision), "title": title, "summary": summary,
+            "description": f"Description of {title}.", "status": status, "type": type_,
+            "installed-size": size, "download-size": size // 2, "confinement": confinement,
+            "tracking-channel": "latest/stable", "channel": "stable", "license": "MPL-2.0",
+            "website": f"https://example.org/{name}",
+            "publisher": {"display-name": publisher, "validation": "verified"},
+            "media": [{"type": "icon", "url": f"https://dl.example.org/{name}.png"},
+                      {"type": "screenshot", "url": f"https://dl.example.org/{name}-1.png"}]}
+
+INSTALLED = {
+    "firefox": [snap("firefox", "140.0", 6000, "Firefox", "Mozilla Firefox web browser"),
+                snap("firefox", "139.0", 5900, "Firefox", "Mozilla Firefox web browser", status="installed", size=30_000_000)],
+    "core22": [snap("core22", "20251101", 2000, "core22", "Runtime environment based on Ubuntu 22.04",
+                    type_="base", publisher="Canonical")],
+}
+STORE = {
+    "firefox": snap("firefox", "141.0", 6100, "Firefox", "Mozilla Firefox web browser", status="available"),
+    "spotify": snap("spotify", "1.3.8", 90, "Spotify", "Music for everyone", status="available",
+                    confinement="classic", publisher="Spotify"),
+    "vlc": snap("vlc", "3.0.21", 3700, "VLC", "The ultimate media player", status="available", publisher="VideoLAN"),
+}
+CHANGES = {}
+LOG = []
+
+def reply(h, status, body, chunked=False):
+    data = json.dumps(body).encode()
+    h.send_response(status)
+    h.send_header("Content-Type", "application/json")
+    if chunked:
+        h.send_header("Transfer-Encoding", "chunked")
+        h.end_headers()
+        for i in range(0, len(data), 100):
+            part = data[i:i + 100]
+            h.wfile.write(b"%x\r\n" % len(part) + part + b"\r\n")
+        h.wfile.write(b"0\r\n\r\n")
+    else:
+        h.send_header("Content-Length", str(len(data)))
+        h.end_headers()
+        h.wfile.write(data)
+
+def sync(h, result, chunked=False):
+    reply(h, 200, {"type": "sync", "status-code": 200, "status": "OK", "result": result}, chunked)
+
+def error(h, status, message, kind=""):
+    reply(h, status, {"type": "error", "status-code": status, "result": {"message": message, "kind": kind}})
+
+def apply_change(c):
+    name, action, rev = c["snap"], c["action"], c.get("revision")
+    if action == "remove" and rev:
+        INSTALLED[name] = [s for s in INSTALLED[name] if s["revision"] != rev]
+    elif action == "remove":
+        INSTALLED.pop(name, None)
+    elif action in ("install", "refresh"):
+        new = dict(STORE[name]); new["status"] = "active"
+        old = [dict(s, status="installed") for s in INSTALLED.get(name, [])]
+        INSTALLED[name] = [new] + old[:1]
+
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+    def address_string(self): return "fake-snapd"
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
+        LOG.append("GET " + self.path)
+        if u.path == "/v2/snaps":
+            allrevs = q.get("select") == ["all"]
+            out = [s for revs in INSTALLED.values() for s in revs if allrevs or s["status"] == "active"]
+            return sync(self, out)
+        if u.path == "/v2/find":
+            if q.get("select") == ["refresh"]:
+                out = [STORE[n] for n, revs in INSTALLED.items()
+                       if n in STORE and revs and revs[0]["version"] != STORE[n]["version"]]
+                return sync(self, out, chunked=True)
+            if "name" in q:
+                n = q["name"][0]
+                if n in STORE: return sync(self, [STORE[n]], chunked=True)
+                return error(self, 404, "snap not found", "snap-not-found")
+            term = q.get("q", [""])[0].lower()
+            out = [s for s in STORE.values() if term in s["name"] or term in s["summary"].lower()]
+            if not out: return error(self, 404, "No matching snaps", "snap-not-found")
+            return sync(self, out, chunked=True)
+        if u.path.startswith("/v2/changes/"):
+            c = CHANGES.get(u.path.rsplit("/", 1)[1])
+            if not c: return error(self, 404, "no such change")
+            c["polls"] += 1
+            p = c["polls"]
+            dl = {"kind": "download-snap", "summary": f'Download snap "{c["snap"]}"',
+                  "status": "Done" if p >= 3 else "Doing",
+                  "progress": {"label": c["snap"], "done": min(p, 3) * 1000, "total": 3000}}
+            setup = {"kind": "link-snap", "summary": f'Make snap "{c["snap"]}" available',
+                     "status": "Done" if p >= 3 else "Do", "progress": {"label": "", "done": 1 if p >= 3 else 0, "total": 1}}
+            ready = p >= 3
+            if ready and not c["applied"]:
+                apply_change(c); c["applied"] = True
+            return sync(self, {"id": c["id"], "status": "Done" if ready else "Doing", "ready": ready,
+                               "tasks": [dl, setup] if c["action"] != "remove" else [setup], "err": ""})
+        if u.path == "/v2/_log":
+            return sync(self, LOG)
+        error(self, 404, "not found")
+
+    def do_POST(self):
+        u = urllib.parse.urlparse(self.path)
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        LOG.append("POST %s %s interaction=%s" % (self.path, json.dumps(body, sort_keys=True),
+                                                    self.headers.get("X-Allow-Interaction")))
+        name = urllib.parse.unquote(u.path.rsplit("/", 1)[1])
+        if name == "denied":
+            return error(self, 403, "access denied", "")
+        if body.get("action") == "install" and STORE.get(name, {}).get("confinement") == "classic" and not body.get("classic"):
+            return error(self, 400, "snap requires classic confinement", "snap-needs-classic")
+        cid = str(len(CHANGES) + 1)
+        CHANGES[cid] = {"id": cid, "snap": name, "action": body["action"], "revision": body.get("revision"),
+                        "polls": 0, "applied": False}
+        reply(self, 202, {"type": "async", "status-code": 202, "status": "Accepted", "change": cid})
+
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+if __name__ == "__main__":
+    path = sys.argv[1]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.exists(path): os.unlink(path)
+    srv = Server(path, H)
+    print("ready", flush=True)
+    srv.serve_forever()

@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=Software Update Notifications
+Name[es]=Notificaciones de actualizaciones de software
+Name[fr]=Notifications de mises à jour des logiciels
+Name[de]=Benachrichtigungen über Softwareaktualisierungen
+Name[it]=Notifiche degli aggiornamenti software
+Name[pl]=Powiadomienia o aktualizacjach oprogramowania
+Comment=Checks for updates in the background and shows a notification
+Comment[es]=Busca actualizaciones en segundo plano y muestra una notificación
+Comment[fr]=Recherche les mises à jour en arrière-plan et affiche une notification
+Comment[de]=Sucht im Hintergrund nach Aktualisierungen und zeigt eine Benachrichtigung
+Comment[it]=Cerca aggiornamenti in background e mostra una notifica
+Comment[pl]=Sprawdza aktualizacje w tle i wyświetla powiadomienie
+Exec=solus-sm-notifier
+Icon=system-software-install
+NoDisplay=true
+Terminal=false
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=30

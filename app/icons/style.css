@@ -1,0 +1,45 @@
+        .sm-title { font-size: 1.4em; font-weight: bold; }
+        .sm-section { padding: 14px 0 6px 0; }
+        .sm-section-title { font-weight: bold; }
+        .sm-small { font-size: 0.9em; }
+        button.sm-inline-link { padding: 0; min-height: 0; margin-top: 2px; }
+        button.sm-compact { min-height: 0; padding-top: 2px; padding-bottom: 2px; }
+        .sm-warning { color: #e5a50a; }
+        /* Header buttons as rounded squares like other Budgie apps. */
+        headerbar button { border-radius: 6px; }
+        headerbar button:checked, headerbar menubutton:checked, headerbar button.toggle:checked {
+            box-shadow: none; border-bottom-color: transparent; text-decoration: none; }
+        .sm-more { color: @theme_selected_bg_color; font-weight: bold; }
+        .sm-day { font-weight: bold; font-size: 0.9em; opacity: 0.8; }
+        progressbar.sm-thin trough, progressbar.sm-thin progress { min-height: 3px; }
+        @keyframes sm-spin { to { -gtk-icon-transform: rotate(1turn); } }
+        button.sm-spinning image { animation: sm-spin 1s linear infinite; }
+        @keyframes sm-shimmer { from { background-position: -240px 0; } to { background-position: 1200px 0; } }
+        progressbar.sm-active progress {
+            background-image: linear-gradient(to right, alpha(white, 0), alpha(white, 0.45), alpha(white, 0));
+            background-size: 240px 100%;
+            background-repeat: no-repeat;
+            animation: sm-shimmer 1.6s linear infinite;
+        }
+        .sm-count { font-size: 0.85em; font-weight: bold; padding: 0 7px; border-radius: 9px;
+                    background-color: alpha(currentColor, 0.15); }
+        .sm-pkg-name { font-weight: bold; }
+        .sm-badge {
+            font-size: 0.8em; font-weight: bold;
+            padding: 1px 7px; border-radius: 9px;
+            background-color: alpha(currentColor, 0.12);
+        }
+        .sm-badge.reboot { background-color: alpha(@warning_color, 0.25); }
+        .sm-badge.problem { background-color: alpha(@error_color, 0.22); }
+        .sm-log { font-family: monospace; font-size: 0.9em; }
+        .sm-step-heading { font-weight: bold; }
+        .sm-step { padding: 2px 0; }
+        .sm-step.pending { opacity: 0.55; }
+        .sm-step.current .sm-step-mark { color: @theme_selected_bg_color; }
+        .sm-step.done .sm-step-mark { color: @success_color; }
+        .sm-step.failed .sm-step-mark { color: @error_color; }
+                list.sm-list { border-radius: 6px; }
+        list.sm-vlist { border-bottom-width: 0; }
+        list.sm-vlist > row { border-bottom: 1px solid alpha(currentColor, 0.12); }
+        list.sm-vlist > row.sm-vlast { border-bottom-left-radius: 6px; border-bottom-right-radius: 6px; border-bottom-color: alpha(currentColor, 0.25); }
+    

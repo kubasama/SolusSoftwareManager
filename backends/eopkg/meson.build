@@ -1,0 +1,61 @@
+# The eopkg backend. Reads /var/lib/eopkg directly and makes changes through
+# the root helper, which uses eopkg's Python API.
+json = dependency('json-glib-1.0', required: get_option('eopkg'))
+posix = meson.get_compiler('vala').find_library('posix', required: get_option('eopkg'))
+eopkg_enabled = json.found() and posix.found() and python.found() and not get_option('eopkg').disabled()
+
+if eopkg_enabled
+  helper_dir = get_option('prefix') / get_option('libexecdir') / 'solus-sm'
+  helper_path = helper_dir / 'solus-sm-helper'
+  refresh_path = helper_dir / 'solus-sm-refresh'
+  trust_path = helper_dir / 'solus-sm-trust'
+  # One rule for repository URLs, read by the helper at run time and built into the app.
+  repo_url_re = import('fs').read('helper/repo-url.re').strip()
+  policy_path = get_option('prefix') / get_option('datadir') / 'polkit-1' / 'actions' / 'org.solus-sm.helper.policy'
+
+  eopkg_conf = configuration_data()
+  eopkg_conf.set('HELPER_PATH', helper_path)
+  eopkg_conf.set('REFRESH_PATH', refresh_path)
+  eopkg_conf.set('TRUST_PATH', trust_path)
+  eopkg_conf.set('REPO_URL_RE', repo_url_re.replace('\\', '\\\\'))
+  eopkg_conf.set('POLICY_PATH', policy_path)
+  eopkg_config_vala = configure_file(input: 'eopkg-config.vala.in', output: 'eopkg-config.vala',
+    configuration: eopkg_conf)
+
+  eopkg_vapis = compat_vapis
+
+  libeopkg_backend = static_library('eopkg-backend',
+    'pisi-parser.vala',
+    'eopkg-index.vala',
+    'eopkg-resolver.vala',
+    'eopkg-backend.vala',
+    'origin-provider.vala',
+    'helper-client.vala',
+    'maintenance-tasks.vala',
+    'history.vala',
+    eopkg_vapis,
+    eopkg_config_vala,
+    dependencies: [solussm_dep, posix, json],
+  )
+  eopkg_dep = declare_dependency(link_with: libeopkg_backend,
+    dependencies: [solussm_dep, posix, json],
+    include_directories: include_directories('.'))
+  backend_deps += eopkg_dep
+  backend_defines += 'HAVE_EOPKG'
+
+  # Root helper. The polkit policy pins this exact path.
+  install_data('helper/solus-sm-helper', 'helper/solus-sm-refresh', 'helper/solus-sm-trust',
+    install_dir: helper_dir, install_mode: 'rwxr-xr-x')
+  install_data('helper/repo-url.re', install_dir: helper_dir, install_mode: 'rw-r--r--')
+  policy_conf = configuration_data()
+  policy_conf.set('HELPER_PATH', helper_path)
+  policy_conf.set('REFRESH_PATH', refresh_path)
+  policy_conf.set('TRUST_PATH', trust_path)
+  configure_file(input: 'data/org.solus-sm.helper.policy.in',
+    output: 'org.solus-sm.helper.policy',
+    configuration: policy_conf,
+    install_dir: get_option('datadir') / 'polkit-1' / 'actions')
+  # The .eopkg file type (the app's desktop file lists it).
+  install_data('data/solus-sm-eopkg.xml', install_dir: get_option('datadir') / 'mime' / 'packages')
+endif
+# The tests are added from the top level after third-party, since they cover it too.

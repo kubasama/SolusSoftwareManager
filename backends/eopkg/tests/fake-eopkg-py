@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""A fake eopkg.py. `bi --ignore-safety -y <pspec-url> -O <dir>` writes a
+package and a dbginfo package into <dir>."""
+import os
+import sys
+
+args = sys.argv[1:]
+print("fake eopkg.py " + " ".join(a for a in args[:4]))
+print("DEBUG: InstallDB initialized in 0.003.")
+print("./opt/google/chrome/chrome")
+if os.environ.get("FAKE_EOPKG_PY_FAIL"):
+    print("Building failed: download error")
+    sys.exit(1)
+assert args[:3] == ["bi", "--ignore-safety", "-y"], args
+url, out = args[3], args[args.index("-O") + 1]
+name = url.rstrip("/").split("/")[-2]
+for f in (f"{name}-1.0-1-1-x86_64.eopkg", f"{name}-dbginfo-1.0-1-1-x86_64.eopkg"):
+    open(os.path.join(out, f), "w").write("fake")

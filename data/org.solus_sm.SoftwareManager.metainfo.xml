@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.solus_sm.SoftwareManager</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-or-later</project_license>
+  <name>Software</name>
+  <summary>Install, update and remove software on Solus</summary>
+  <developer id="io.github.kubasama">
+    <name>kubasama</name>
+  </developer>
+  <description>
+    <p>A software manager for Solus: updates from the Solus repository, Flathub and the Snap Store in one list,
+       browsing with app pages and screenshots, the weekly sync notes, update history with roll back, and cleanup.</p>
+  </description>
+  <launchable type="desktop-id">org.solus_sm.SoftwareManager.desktop</launchable>
+  <url type="homepage">https://github.com/kubasama/SolusSoftwareManager</url>
+  <url type="bugtracker">https://github.com/kubasama/SolusSoftwareManager/issues</url>
+  <url type="vcs-browser">https://github.com/kubasama/SolusSoftwareManager</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Browsing the Solus repository, Flathub and the Snap Store</caption>
+      <image>https://raw.githubusercontent.com/kubasama/SolusSoftwareManager/main/screenshots/browse.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Installed software from every source</caption>
+      <image>https://raw.githubusercontent.com/kubasama/SolusSoftwareManager/main/screenshots/installed.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-12"/>
+  </releases>
+</component>

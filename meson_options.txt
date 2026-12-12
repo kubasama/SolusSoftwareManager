@@ -1,0 +1,22 @@
+# Backends, in backends/<name>/. 'auto' builds them when their dependencies are present.
+option('eopkg', type: 'feature', value: 'auto',
+  description: 'eopkg backend (Solus packages), with its root helper and polkit policy')
+option('third_party', type: 'feature', value: 'auto',
+  description: 'getsolus/3rd-party recipes: updates, built with eopkg.py when present (needs eopkg)')
+option('flatpak', type: 'feature', value: 'auto',
+  description: 'Flatpak backend (libflatpak), system and user installations')
+option('snap', type: 'feature', value: 'auto',
+  description: 'Snap backend (snapd REST API over /run/snapd.socket)')
+option('firmware', type: 'feature', value: 'auto',
+  description: 'Device firmware updates through fwupdmgr (fwupd)')
+
+option('sync_notes', type: 'feature', value: 'auto',
+  description: 'Weekly sync notes from the Solus blog on the Updates page (needs eopkg)')
+
+# Where the notifier autostarts from. Empty: <sysconfdir>/xdg/autostart.
+# Solus packages use /usr/share/xdg/autostart (nothing in /etc).
+option('autostart_dir', type: 'string', value: '',
+  description: 'Directory for the notifier autostart file')
+
+# Front ends
+option('app', type: 'feature', value: 'auto', description: 'GTK3 application (solus-sm)')

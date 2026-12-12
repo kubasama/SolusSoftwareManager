@@ -1,0 +1,5 @@
+build*/
+__pycache__/
+# Package builds
+packaging/*.eopkg
+packaging/pspec_x86_64.xml

@@ -1,0 +1,33 @@
+[Desktop Entry]
+Name=Software
+Name[es]=Software
+Name[fr]=Logiciels
+Name[de]=Software
+Name[it]=Software
+Name[pl]=Oprogramowanie
+GenericName=Software Manager
+GenericName[es]=Gestor de software
+GenericName[fr]=Gestionnaire de logiciels
+GenericName[de]=Softwareverwaltung
+GenericName[it]=Gestore software
+GenericName[pl]=Menedżer oprogramowania
+Comment=Install, update and remove software from Solus, Flathub and the Snap Store
+Comment[es]=Instala, actualiza y elimina software de Solus, Flathub y la Snap Store
+Comment[fr]=Installez, mettez à jour et supprimez des logiciels de Solus, Flathub et du Snap Store
+Comment[de]=Software aus Solus, Flathub und dem Snap Store installieren, aktualisieren und entfernen
+Comment[it]=Installa, aggiorna e rimuovi software da Solus, Flathub e Snap Store
+Comment[pl]=Instaluj, aktualizuj i usuwaj oprogramowanie z Solus, Flathub i Snap Store
+Exec=solus-sm %U
+Icon=system-software-install
+Terminal=false
+Type=Application
+Categories=GTK;System;PackageManager;
+Keywords=update;upgrade;install;remove;package;eopkg;flatpak;snap;repository;
+Keywords[es]=actualizar;instalar;eliminar;paquete;eopkg;flatpak;snap;repositorio;
+Keywords[fr]=mise à jour;installer;supprimer;paquet;eopkg;flatpak;snap;dépôt;
+Keywords[de]=aktualisieren;installieren;entfernen;Paket;eopkg;flatpak;snap;Repository;
+Keywords[it]=aggiornare;installare;rimuovere;pacchetto;eopkg;flatpak;snap;repository;
+Keywords[pl]=aktualizacja;instalacja;usuwanie;pakiet;eopkg;flatpak;snap;repozytorium;
+StartupNotify=true
+# Flatpak bundles and .flatpakref files, to install them.
+MimeType=application/vnd.flatpak;application/vnd.flatpak.ref;application/x-eopkg;

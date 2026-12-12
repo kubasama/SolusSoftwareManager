@@ -1,0 +1,32 @@
+# Solus package (ypkg). packaging/release.sh fills in version, release and source
+# (release 0 here: the first build becomes release 1).
+name       : solus-sm
+version    : 0.1.0
+release    : 0
+source     :
+    - https://github.com/kubasama/SolusSoftwareManager/archive/refs/tags/v0.1.0.tar.gz : SHA256
+homepage   : https://github.com/kubasama/SolusSoftwareManager
+license    : GPL-2.0-or-later
+component  : system.utils
+summary    : Software manager and updater for Solus
+description: |
+    Install, update and remove software from the Solus repository, Flathub and
+    the Snap Store; Third Party apps, device firmware (fwupd), update
+    notifications, weekly sync notes, update history with roll back, package
+    checks and cleanup.
+builddeps  :
+    - pkgconfig(gtk+-3.0)
+    - pkgconfig(json-glib-1.0)
+    - pkgconfig(flatpak)
+    - vala
+setup      : |
+    %meson_configure -Dautostart_dir=/usr/share/xdg/autostart
+build      : |
+    %ninja_build
+install    : |
+    %ninja_install
+# Tests in the 'session' suite need the real user, D-Bus and a display,
+# which ypkg/solbuild builds don't have; meson test -C build runs them all.
+# No --no-rebuild: the tests' fixtures are generated when the tests run.
+check      : |
+    meson test -C solusBuildDir --print-errorlogs --no-suite session

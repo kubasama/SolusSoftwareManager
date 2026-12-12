@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<!-- A saved reply of https://getsol.us/syncnotes/index.xml, shortened, for the tests and the mock app. -->
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Sync Notes on Solus</title>
+    <link>https://getsol.us/syncnotes/</link>
+    <item>
+      <title>Week 49, 2026 Updates</title>
+      <link>https://getsol.us/2026/12/week-49-2026-updates/</link>
+      <pubDate>Fri, 04 Dec 2026 18:00:00 +0000</pubDate>
+      <guid>https://getsol.us/2026/12/week-49-2026-updates/</guid>
+      <description>&lt;p&gt;This week's sync brings a new kernel, Mesa and a round of desktop updates.&lt;/p&gt;
+&lt;h2&gt;Highlights&lt;/h2&gt;
+&lt;ul&gt;&lt;li&gt;Linux kernel updates for both the current and LTS series&lt;/li&gt;&lt;li&gt;Mesa point release&lt;/li&gt;&lt;li&gt;Security fixes for several libraries&lt;/li&gt;&lt;/ul&gt;
+&lt;p&gt;See the &lt;a href="/2026/12/eopkg-6/"&gt;eopkg 6 post&lt;/a&gt; for package manager changes.&lt;/p&gt;</description>
+    </item>
+  </channel>
+</rss>
