@@ -1,61 +1,98 @@
-# Budgie Screenshot Applet (Wayland)
+# Software for Solus
 
-A panel applet for Budgie 10.10+ that takes screenshots of a monitor, a window or a selection. It's a remake of the classic [budgie-screenshot-applet](https://github.com/cybre/budgie-screenshot-applet) for Budgie's Wayland session.
+A software manager and updater for [Solus](https://getsol.us), written in Vala and GTK3 for the Budgie desktop,
+inspired by the old Solus Software Center.
+It shows updates from the Solus repository, Flathub and the Snap Store in one list. It can also browse,
+install and remove software.
 
-![Screenshot](docs/popover.png)
+**Not affiliated with or endorsed by the Solus team.**
+
+> [!WARNING]
+> This app is not fully tested. Most things should work out of the box, but some actions could break the
+> system. Use it with caution.
+
+![Browse](screenshots/browse.png)
+
+![Installed](screenshots/installed.png)
 
 ## Features
 
-* **Screen**, **Window** (pick from a list) and **Selection** capture
-* Delay, show-pointer and save-to-disk options at the top of the popover
-* Copies to the clipboard; saving to disk is optional
-* Collapsible list of recent screenshots with copy, edit, show-in-folder and delete
-* Countdown and a random face on the panel icon, optional screen flash and shutter sound
-* Choice of classic or Budgie Screenshot style icons
-* Middle-click the panel icon for a quick selection capture
-* Translations: German, French, Polish, Spanish
+- **Updates** from every source in one list, grouped by source. Solus updates are applied all together, as eopkg expects.
+  The weekly sync notes from the Solus blog are shown above the list.
+- **Browse and install** from the Solus repository, Flatpak remotes, the Snap Store and the Third Party recipes,
+  with app pages, screenshots, versions and install dates.
+- **Installed** software from all sources, sorted by name, size, install date or last update.
+- **Package files**: opens `.eopkg`, `.flatpak` and `.flatpakref` files.
+- **Firmware** updates through fwupd.
+- **Maintenance**: cache cleanup, unused dependencies and runtimes, package checks and repair, rebuilding the
+  package database, system triggers, boot manager update, and update history with roll back.
+- **Sources**: eopkg repositories and Flatpak remotes, with their order and colors.
+- **Background check** with a notification when updates are available.
+- Translations: German, Spanish, French, Italian, Polish.
 
-## Requirements
+## Install
 
-* Budgie 10.10 or newer (Wayland session)
-* `grim`, `slurp`, `wl-clipboard`
-* Window capture needs grim 1.5+ and a compositor that supports toplevel capture (recent labwc)
-* Optional: `satty` or `swappy` for editing, `canberra-gtk-play` for the shutter sound
-
-## Install (Solus)
-
-Download the `.eopkg` from the [latest release](https://github.com/kubasama/budgie-screenshot-applet-wl/releases/latest) and install it:
+Download the `.eopkg` from the [latest release](https://github.com/kubasama/SolusSoftwareManager/releases/latest), then:
 
 ```sh
-sudo eopkg it budgie-screenshot-applet-wl-*.eopkg
+sudo eopkg it ~/Downloads/solus-sm-*.eopkg
 ```
 
-Log out and back in, then add **Screenshot** in *Budgie Desktop Settings → Panel → +*.
+The app is called **Software** in the menu (`solus-sm` from a terminal).
 
-Updates aren't automatic: check the Releases page for new versions.
-
-## Building from source
-
-Build dependencies: `meson`, `vala`, and the development files for `budgie-3.0`, `libpeas-2`, `gtk+-3.0`, `gtk-layer-shell-0` and `wayland-client`.
+## Build from source
 
 ```sh
+sudo eopkg it -c system.devel
+sudo eopkg it vala libgtk-3-devel libjson-glib-devel flatpak-devel
 meson setup build --prefix=/usr
 ninja -C build
+meson test -C build
 sudo ninja -C build install
 ```
 
-To build an `.eopkg` instead:
+Tests in the `session` suite (helper, notifier, UI smoke test) need a normal user session with D-Bus and a
+display; `meson test -C build --no-suite session` skips them, as the package build does.
+
+Optional parts are switched with Meson options (`meson configure build` lists them): `eopkg`, `third_party`,
+`flatpak`, `snap`, `firmware`, `sync_notes`, `app`. Each one is `auto` by default.
+
+To try the interface on demo data without touching the system, run `./build/app/solus-sm-mock`.
+
+## Package
+
+`packaging/package.yml` is the Solus (ypkg) recipe.
+
+`packaging/build-local.sh` builds a package from the source tree as it is, with no tag needed (ypkg on the host):
 
 ```sh
-sudo eopkg it solbuild && sudo solbuild init    # one time
-./packaging/make-eopkg.sh
+sudo eopkg it ypkg fakeroot
+packaging/build-local.sh        # packaging/solus-sm-<version>-<release>-1-x86_64.eopkg
 ```
+
+`packaging/release.sh` fills package.yml in for a tagged release and builds it with solbuild:
+
+```sh
+# once: build tools and packager details
+sudo eopkg it solbuild && sudo solbuild init
+mkdir -p ~/.config/solus && printf '[Packager]\nName=Your Name\nEmail=you@example.com\n' > ~/.config/solus/packager
+
+# per release: version in meson.build + <release> in data/*.metainfo.xml, then
+git tag v0.1.0 && git push origin main v0.1.0
+packaging/release.sh            # builds packaging/solus-sm-<version>-<release>-1-x86_64.eopkg
+packaging/release.sh --publish  # also creates the GitHub release and attaches the .eopkg (needs gh)
+```
+
+## Other projects
+
+> **Check out my other Budgie / Solus projects:**
+> - [Budgie Extended Clock](https://github.com/kubasama/budgie-extended-clock): a panel clock with calendar, sun times,
+>   world clocks, alarms and timers, plus a desktop clock in Raven.
+> - [Budgie Screenshot Applet](https://github.com/kubasama/budgie-screenshot-applet-wl): the classic screenshot panel
+>   applet for Budgie on Wayland.
+> - [Budgie Classic Alt-Tab Switcher](https://github.com/kubasama/budgie-classic-alttab-switcher): the classic icon-grid
+>   Alt+Tab switcher for Budgie on Wayland.
 
 ## License
 
 GPL-2.0-or-later. See [LICENSE](LICENSE).
-
-Credits:
-* Classic mode icons and the panel face idea: [budgie-screenshot-applet](https://github.com/cybre/budgie-screenshot-applet) by Stefan Ric
-* Budgie-style mode icons: [Budgie Desktop](https://github.com/BuddiesOfBudgie/budgie-desktop)'s screenshot tool
-* `ext-foreign-toplevel-list-v1.xml`: wayland-protocols (MIT)
