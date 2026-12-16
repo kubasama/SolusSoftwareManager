@@ -62,6 +62,15 @@ int main (string[] args) {
     check (m == "<a href=\"https://discuss.getsol.us/d/1-x\">a <i>b</i></a> c\n\n1. x\n2. y", "links and numbers: " + m);
     m = SyncNotes.markup_of ("<p><b>open <i>never closed</p><p>next</b> &lt;tag&gt; &#8217; &#x2014;</p>");
     check (well_formed (m) && "&lt;tag&gt; \u2019 \u2014" in m, "broken html still gives valid markup: " + m);
+    // The Solus blog: typographic entities, and links ending in an inline SVG icon.
+    m = SyncNotes.markup_of ("<p>It&rsquo;s &ldquo;sync&rdquo; day</p>", 0, "https://getsol.us");
+    check (m == "It\u2019s \u201Csync\u201D day", "quotes decoded: " + m);
+    m = SyncNotes.markup_of ("<p>now at <a href=\"https://k.org/7.3.8\">7.3.8 <svg class=\"x\"><path d=\"M1\"/></svg></a>, and <b>LTS</b> at <a href=\"/x\">6.18 <svg/></a>.</p>",
+                             0, "https://getsol.us");
+    check (m == "now at <a href=\"https://k.org/7.3.8\">7.3.8</a>, and <b>LTS</b> at <a href=\"https://getsol.us/x\">6.18</a>.",
+           "no space or icon at the end of a link: " + m);
+    m = SyncNotes.markup_of ("<p>a <a href=\"https://x.org\">link</a> <a href=\"https://y.org\">two</a> end</p>");
+    check (m == "a <a href=\"https://x.org\">link</a> <a href=\"https://y.org\">two</a> end", "spaces between links kept: " + m);
 
     // A real post: Week 49, 2026 Updates.
     string html;

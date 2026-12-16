@@ -28,6 +28,11 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.1" date="2026-12-16">
+      <description>
+        <p>Weekly sync notes: quotes and other symbols from the Solus blog show correctly, and links no longer end with a gap.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-12"/>
   </releases>
 </component>

@@ -143,7 +143,7 @@ namespace SolusSM {
             string? title = r.title, link = r.link, date = r.date, html = r.html;
             if (title == null || link == null || html == null) return null;
             var s = new SyncNotes ();
-            s.title = collapse_space (title);
+            s.title = collapse_space (decode (title));
             s.url = link;
             s.created = date != null ? rfc822 (date) : null;
             s.excerpt = excerpt_of (html);
@@ -252,8 +252,12 @@ namespace SolusSM {
                 if (start > pos) w.text (decode (src.substring (pos, start - pos)));
                 var name = m.fetch (2);
                 if (name != null && name != "") {
+                    var attrs = m.fetch (3) ?? "";
                     if (m.fetch (1) == "/") w.close (name.down ());
-                    else w.open (name.down (), m.fetch (3) ?? "");
+                    else {
+                        w.open (name.down (), attrs);
+                        if (attrs.strip ().has_suffix ("/")) w.close (name.down ());   // <svg ... />
+                    }
                 }
                 pos = end;
                 try { m.next (); } catch (RegexError e) { break; }
@@ -299,6 +303,26 @@ namespace SolusSM {
             case "ndash":  c = 0x2013; break;
             case "mdash":  c = 0x2014; break;
             case "hellip": c = 0x2026; break;
+            case "lsquo":  c = 0x2018; break;
+            case "rsquo":  c = 0x2019; break;
+            case "sbquo":  c = 0x201A; break;
+            case "ldquo":  c = 0x201C; break;
+            case "rdquo":  c = 0x201D; break;
+            case "bdquo":  c = 0x201E; break;
+            case "laquo":  c = 0x00AB; break;
+            case "raquo":  c = 0x00BB; break;
+            case "bull":   c = 0x2022; break;
+            case "middot": c = 0x00B7; break;
+            case "times":  c = 0x00D7; break;
+            case "rarr":   c = 0x2192; break;
+            case "larr":   c = 0x2190; break;
+            case "deg":    c = 0x00B0; break;
+            case "copy":   c = 0x00A9; break;
+            case "reg":    c = 0x00AE; break;
+            case "trade":  c = 0x2122; break;
+            case "euro":   c = 0x20AC; break;
+            case "shy":    c = 0x00AD; break;
+            case "zwj":    c = 0x200D; break;
             }
             return c.validate () ? c : 0;
         }
@@ -421,7 +445,8 @@ namespace SolusSM {
         private bool line_start = true;
         private bool tight = false;     // no blank line right after a heading
         private bool bullet = false;    // a bullet was just written, so a <p> inside it adds no break
-        private int skip = 0;           // inside script or style
+        private int skip = 0;           // inside script, style or svg (icons)
+        private bool space = false;     // a space ended the last text; written before more text
         private int pre = 0;
         private int limit;
         private int written = 0;
@@ -430,6 +455,7 @@ namespace SolusSM {
         public MarkupWriter (int limit, string base_url) { this.limit = limit; this.base_url = base_url; }
 
         private void brk (int n) {
+            space = false;
             if (bullet) return;
             if (tight && n > 1) n = 1;
             if (n > breaks) breaks = n;
@@ -453,6 +479,9 @@ namespace SolusSM {
         }
 
         private void raw_text (string t) {
+            // The space held back from the last text goes before any tag opened since.
+            if (space && breaks == 0 && sb.len > 0 && !line_start) { sb.append_c (' '); written++; }
+            space = false;
             flush ();
             if (limit > 0 && written + t.char_count () > limit) {
                 int room = int.max (limit - written, 0);
@@ -483,8 +512,11 @@ namespace SolusSM {
             string t = SyncNotes.collapse_space (s);
             if (line_start) t = t.chug ();
             if (t == "") return;
-            raw_text (t);
-            line_start = false;
+            // A trailing space is held back: at the end of a link (before its icon) it is dropped.
+            bool trailing = t.has_suffix (" ");
+            if (trailing) t = t.chomp ();
+            if (t != "") { raw_text (t); line_start = false; }
+            if (trailing && !line_start) space = true;
         }
 
         private bool in_list () { return lists.length > 0; }
@@ -492,7 +524,7 @@ namespace SolusSM {
         public void open (string tag, string attrs) {
             if (done) return;
             switch (tag) {
-            case "script": case "style": skip++; return;
+            case "script": case "style": case "svg": skip++; return;
             case "br": brk (1); return;
             case "hr": brk (2); return;
             case "p": case "div": brk (in_list () ? 1 : 2); return;
@@ -537,7 +569,8 @@ namespace SolusSM {
         public void close (string tag) {
             if (done) return;
             switch (tag) {
-            case "script": case "style": if (skip > 0) skip--; return;
+            case "script": case "style": case "svg": if (skip > 0) skip--; return;
+            case "a": space = false; break;
             case "p": case "div": case "blockquote": brk (in_list () ? 1 : 2); break;
             case "h1": case "h2": case "h3": case "h4": case "h5": case "h6": brk (1); tight = true; break;
             case "ul": case "ol":
