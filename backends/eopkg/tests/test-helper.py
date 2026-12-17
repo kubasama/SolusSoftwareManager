@@ -181,8 +181,24 @@ check("installs exactly what was built (no dbginfo)",
 check("temporary build dir removed", built and not os.path.exists(os.path.dirname(os.path.dirname(built[0]))), built)
 logs = [e["msg"] for e in ev if e["ev"] == "log"]
 check("eopkg.py output in the log", any("fake eopkg.py bi --ignore-safety -y " + CHROME in l for l in logs), logs)
+fetches = [(e["file"], e["percent"]) for e in ev if e["ev"] == "fetch"]
+check("download progress as fetch events, once per percent",
+      [f for f in fetches if f[0] == "google-chrome-stable.deb"][:4] == [("google-chrome-stable.deb", p) for p in (0, 12, 50, 100)], fetches)
+check("past 100% is sent as unknown", ("pspec.xml", 99) in fetches and ("pspec.xml", -1) in fetches, fetches)
+check("download percentages kept out of the log", not any("%" in l and ".deb" in l for l in logs), logs)
+check("the finished download is logged once", logs.count("Downloaded google-chrome-stable.deb") == 1, logs)
+check("a CRLF line is an ordinary line", "a CRLF line" in logs, logs)
+labels = [e["msg"] for e in ev if e["ev"] == "label"]
+check("after the download the item is the app again", "google-chrome-stable" in labels, labels)
 check("build phase with one row per app", [e["op"] for e in ev if e["ev"] == "phase"][-2:-1] == ["build"] or
       "build" in [e["op"] for e in ev if e["ev"] == "phase"], ev)
+rc, ev, calls, err = run({"third_party": [{"name": "spotify", "pspec": SPOTIFY}]}, env_extra={"FAKE_PISI_PARALLEL": "1"})
+check("eopkg 6 worker processes don't start a second helper (solus-sm-trust)",
+      rc == 0 and ev and ev[-1] == {"ev": "done", "ok": True} and not any(e.get("kind") == "invalid" for e in ev)
+      and "request is not JSON" not in err, (ev[-3:], err[-300:]))
+rc, ev, calls, err = run({"install": ["firefox"]}, env_extra={"FAKE_PISI_PARALLEL": "1"})
+check("eopkg 6 worker processes don't start a second helper (solus-sm-helper)",
+      rc == 0 and ev and ev[-1] == {"ev": "done", "ok": True} and "request is not JSON" not in err, (ev[-3:], err[-300:]))
 rc, ev, calls, _ = run({"third_party": [{"name": "spotify", "pspec": SPOTIFY}]}, env_extra={"FAKE_PISI_IGNORE_FILES": "1"})
 check("built but not installed -> error, not success", rc != 0 and ev[-1]["ev"] == "error"
       and "did not install" in ev[-1].get("msg", ""), ev[-1:])

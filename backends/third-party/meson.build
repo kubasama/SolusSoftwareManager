@@ -11,4 +11,10 @@ if third_party_enabled
     include_directories: include_directories('.'))
   backend_deps += third_party_dep
   backend_defines += 'HAVE_THIRD_PARTY'
+
+  git = find_program('git', required: false)
+  if git.found()
+    test('recipes', executable('test-recipes', 'tests/test-recipes.vala', test_check,
+      dependencies: [third_party_dep]))
+  endif
 endif

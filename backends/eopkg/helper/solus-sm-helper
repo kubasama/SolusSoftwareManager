@@ -51,6 +51,7 @@ Events:
   {"ev":"progress", "name":..., "completed":units}
   {"ev":"item_done","name":...}
   {"ev":"fraction", "value":0.0-1.0}        # progress of the current phase
+  {"ev":"fetch",    "file":..., "percent":0-100|-1}   # a Third Party build's download, -1: unknown
   {"ev":"log",      "level":"info|warning|error|status", "msg":...}
   {"ev":"done",     "ok":true}
   {"ev":"error",    "kind":"locked|not_root|invalid|eopkg", "msg":...}
@@ -390,17 +391,75 @@ def log(level, msg):
         emit(ev="log", level=level, msg=text)
 
 
-def run_logged(argv, cwd=None, skip=None, on_line=None):
-    """Runs a command and sends its output as log events. Returns the exit code."""
-    p = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         text=True, errors="replace")
-    for line in p.stdout:
-        line = strip_ansi(line)
-        if line and not (skip and skip(line)):
-            emit(ev="log", level="info", msg=line)
+def run_logged(argv, cwd=None, skip=None, on_line=None, on_status=None):
+    """Runs a command and sends its output as log events. Returns the exit code.
+
+    Text ending in a carriage return is a status the program keeps rewriting
+    (a download percentage): it goes to on_status, not to the log, unless a
+    newline follows right away (a CRLF line).
+    """
+    p = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    held = None   # status text, logged only if it turns out to be a CRLF line
+
+    def line(text):
+        text = strip_ansi(text)
+        if text and not (skip and skip(text)):
+            emit(ev="log", level="info", msg=text)
             if on_line:
-                on_line(line)
+                on_line(text)
+
+    def segments():
+        buf = b""
+        while True:
+            chunk = p.stdout.read1(65536)
+            if not chunk:
+                break
+            buf += chunk
+            while True:
+                cut = [i for i in (buf.find(b"\r"), buf.find(b"\n")) if i >= 0]
+                if not cut:
+                    break
+                i = min(cut)
+                yield buf[:i].decode("utf-8", "replace"), buf[i:i + 1]
+                buf = buf[i + 1:]
+        if buf:
+            yield buf.decode("utf-8", "replace"), b"\n"
+
+    for text, sep in segments():
+        if sep == b"\r":
+            if held is not None and on_status:
+                on_status(strip_ansi(held))
+            held = text
+            continue
+        if text == "" and held is not None:
+            line(held)          # "...\r\n": an ordinary line
+        else:
+            if held is not None and on_status:
+                on_status(strip_ansi(held))
+            line(text)
+        held = None
+    if held is not None and on_status:
+        on_status(strip_ansi(held))
     return p.wait()
+
+
+FETCH_RE = re.compile(r"^\s*(\d+)%\s+(\S.*?)\s*$")
+
+
+def fetch_status(text, last):
+    """eopkg.py's "\\r45% file.deb" download line as a fetch event, once per percent.
+    True if it was one."""
+    m = FETCH_RE.match(text)
+    if not m:
+        return False
+    # eopkg.py can count past 100% (seen on small files); the amount is unknown then.
+    pct, name = int(m.group(1)), m.group(2)
+    if pct > 100:
+        pct = -1
+    if last.get(name) != pct:
+        last[name] = pct
+        emit(ev="fetch", file=name, percent=pct)
+    return True
 
 
 def build_noise(line):
@@ -448,8 +507,19 @@ def build_third_party(api, items, dry_run):
             os.mkdir(out, 0o700)
             emit(ev="item", name=name, total=None)
             emit(ev="log", level="status", msg=f"Building {name}")
+            seen = {}
+
+            def after_fetch(_line, name=name, seen=seen):
+                # The next ordinary line means the download ended: the item is the app again.
+                if seen.pop("_fetching", None):
+                    emit(ev="label", msg=name)
+
+            def on_status(text, seen=seen):
+                if fetch_status(text, seen):
+                    seen["_fetching"] = True
+
             rc = run_logged([tool, "bi", "--ignore-safety", "-y", item["pspec"], "-O", out], cwd=out,
-                            skip=build_noise)
+                            skip=build_noise, on_line=after_fetch, on_status=on_status)
             if rc != 0:
                 fail("eopkg", f"Building {name} failed (eopkg.py exited with {rc})")
             files = sorted(os.path.join(out, f) for f in os.listdir(out)

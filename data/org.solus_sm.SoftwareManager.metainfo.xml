@@ -28,6 +28,18 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.3" date="2026-12-17">
+      <description>
+        <p>Third Party updates, package files and source changes no longer fail at the end with "Connection reset by peer" (eopkg 6 installs with worker processes).</p>
+        <p>Third Party builds show the vendor download's progress on the Building step instead of filling the details with percentages.</p>
+      </description>
+    </release>
+    <release version="0.1.2" date="2026-12-17">
+      <description>
+        <p>Third Party updates are found again: the recipe list now updates past its first download.</p>
+        <p>Background checks refresh each source they can, so Flatpak updates are noticed even when the Solus repository can't be refreshed at that moment.</p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-16">
       <description>
         <p>Weekly sync notes: quotes and other symbols from the Solus blog show correctly, and links no longer end with a gap.</p>

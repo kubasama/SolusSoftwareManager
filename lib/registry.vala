@@ -131,6 +131,22 @@ namespace SolusSM {
             if (first != null) throw first;
         }
 
+        /*
+         * For background checks: refreshes each backend that needs no password
+         * and isn't busy, so one that can't (eopkg while another tool holds its
+         * lock) doesn't hold back the others. Failures are left to the next check.
+         */
+        public async void refresh_silently (ProgressSink sink, Cancellable? c = null) {
+            foreach (var b in backends) {
+                if (!b.can_refresh_silently () || b.is_busy ()) continue;
+                try {
+                    yield b.refresh (sink, c);
+                } catch (Error e) {
+                    debug ("%s: refresh failed: %s", b.id, e.message);
+                }
+            }
+        }
+
         public bool can_refresh_silently () {
             foreach (var b in backends) if (!b.can_refresh_silently ()) return false;
             return true;

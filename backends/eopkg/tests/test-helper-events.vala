@@ -41,6 +41,20 @@ int main () {
     check (has (s, "log [warning] slow mirror"), "warnings keep their level");
     check (has (s, "log plain text from eopkg"), "non-JSON output is logged, not dropped");
 
+    // A Third Party build downloading the vendor's file: item line and step bar.
+    var s5 = new RecordingSink ();
+    var h5 = new Eopkg.HelperClient ();
+    h5.handle_line ("""{"ev":"phase","op":"build","items":2,"total":null}""", s5);
+    h5.handle_line ("""{"ev":"item","name":"google-chrome-stable","total":null}""", s5);
+    h5.handle_line ("""{"ev":"fetch","file":"chrome.deb","percent":50}""", s5);
+    check (s5.item == _("Downloading %s · %d%%").printf ("chrome.deb", 50), "fetch item line: " + s5.item);
+    check ((s5.last - 0.25).abs () < 0.001, "half of the first of two builds: %f".printf (s5.last));
+    h5.handle_line ("""{"ev":"fetch","file":"pspec.xml","percent":-1}""", s5);
+    check (s5.item == _("Downloading %s").printf ("pspec.xml"), "unknown amount: " + s5.item);
+    check ((s5.last - 0.25).abs () < 0.001, "an unknown amount leaves the bar: %f".printf (s5.last));
+    h5.handle_line ("""{"ev":"label","msg":"google-chrome-stable"}""", s5);
+    check (s5.item == "google-chrome-stable", "after the download: " + s5.item);
+
     // One item line: the oldest file downloading, how many others, and the bytes so far.
     var s3 = new RecordingSink ();
     h.handle_line ("""{"ev":"phase","op":"download","items":2,"total":null}""", s3);

@@ -318,6 +318,19 @@ namespace SolusSM.Eopkg {
                                  (int) ev.get_int_member_with_default ("total", 0));
                 break;
 
+            case "fetch":      // a Third Party build downloading the vendor's file
+                var file = plain (ev.get_string_member_with_default ("file", ""));
+                var pct = (int) ev.get_int_member_with_default ("percent", -1);
+                if (pct < 0 || pct > 100) {
+                    /* Translators: a file a Third Party app is built from, being downloaded. */
+                    sink.set_current_item (_("Downloading %s").printf (file));
+                    break;
+                }
+                /* Translators: the vendor's file a Third Party app is built from, and how much of it is downloaded. */
+                sink.set_current_item (_("Downloading %s · %d%%").printf (file, pct));
+                if (phase_items > 0) sink.set_progress (double.min (1.0, (items_done + pct / 100.0) / phase_items));
+                break;
+
             case "fraction":   // progress of a phase without items (verify)
                 sink.set_progress (double.min (1.0, double.max (0.0, ev.get_double_member_with_default ("value", 0.0))));
                 break;

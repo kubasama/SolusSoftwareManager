@@ -62,8 +62,24 @@ def update_repos(repos, force=False):
 # Releases installed from .eopkg files: like real eopkg, files of installed packages
 # are skipped unless reinstall=True (FAKE_PISI_IGNORE_FILES: never installs files).
 INSTALLED_FROM_FILES = {}
+def _worker():
+    pass
+
+
+def _parallel_worker():
+    """eopkg 6 installs in worker processes. A spawned worker imports the
+    running script again, so this catches a helper entry point that isn't
+    guarded by __name__ == "__main__"."""
+    import multiprocessing
+    p = multiprocessing.get_context("spawn").Process(target=_worker)
+    p.start()
+    p.join()
+
+
 def install(packages, reinstall=False):
     _log("install", packages, reinstall); _simulate(packages, Operation.INSTALL)
+    if os.environ.get("FAKE_PISI_PARALLEL"):
+        _parallel_worker()
     for p in packages:
         if p.endswith(".eopkg") and reinstall and not os.environ.get("FAKE_PISI_IGNORE_FILES"):
             parts = os.path.basename(p)[:-6].rsplit("-", 4)

@@ -7,6 +7,8 @@
  * newest version and recipe URL. The eopkg helper does the building.
  *
  * The recipes are a shallow git checkout in ~/.cache/solus-sm/3rd-party,
+ * updated by fetching the newest commit and resetting to it (a shallow
+ * checkout can't be fast-forwarded once its history no longer joins up),
  * laid out as <category>/.../<name>/pspec.xml. Recipe URLs name the
  * checkout's commit, so the helper builds exactly the recipe whose version
  * the app showed, not whatever is on master by then.
@@ -21,11 +23,13 @@ namespace SolusSM.ThirdParty {
 
         public string id { get { return ORIGIN_THIRD_PARTY; } }
         public string dir { get; construct; }
+        /* Where the recipes come from: GIT_URL, or a test repository. */
+        public string url { get; construct; }
 
         private ThirdPartyIndex index;
 
-        public Recipes (string? dir = null) {
-            Object (dir: dir ?? Path.build_filename (Environment.get_user_cache_dir (), "solus-sm", "3rd-party"));
+        public Recipes (string? dir = null, string url = GIT_URL) {
+            Object (dir: dir ?? Path.build_filename (Environment.get_user_cache_dir (), "solus-sm", "3rd-party"), url: url);
             index = new ThirdPartyIndex (this.dir);
         }
 
@@ -72,21 +76,28 @@ namespace SolusSM.ThirdParty {
 
         public string group_note () { return _("Built on this computer from the vendor's download."); }
 
+        /*
+         * Clones the recipes, or fetches the newest commit of the default branch
+         * and resets the checkout to it. The checkout is a cache: nothing in it is kept.
+         */
         public async void refresh (ProgressSink sink, Cancellable? c = null) throws Error {
             sink.set_phase (Phase.DOWNLOADING);
             sink.set_current_item ("3rd-party recipes");
-            string[] argv;
             if (FileUtils.test (Path.build_filename (dir, ".git"), FileTest.IS_DIR)) {
-                argv = { "git", "-C", dir, "pull", "--ff-only", "--depth", "1" };
+                yield git ({ "git", "-C", dir, "fetch", "--depth", "1", url, "HEAD" }, sink, c);
+                yield git ({ "git", "-C", dir, "reset", "--hard", "FETCH_HEAD" }, sink, c);
             } else {
                 DirUtils.create_with_parents (Path.get_dirname (dir), 0755);
-                argv = { "git", "clone", "--depth", "1", GIT_URL, dir };
+                yield git ({ "git", "clone", "--depth", "1", url, dir }, sink, c);
             }
+        }
+
+        private static async void git (string[] argv, ProgressSink sink, Cancellable? c) throws Error {
             sink.log_line ("$ " + string.joinv (" ", argv));
             var proc = SolusSM.Compat.subprocess_newv (argv, SubprocessFlags.STDOUT_PIPE | SubprocessFlags.STDERR_MERGE);
             string out_s;
             yield proc.communicate_utf8_async (null, c, out out_s, null);
-            foreach (var l in out_s.split ("\n")) if (l.strip () != "") sink.log_line (l);
+            foreach (var l in (out_s ?? "").split ("\n")) if (l.strip () != "") sink.log_line (l);
             if (!proc.get_successful ()) throw new BackendError.NETWORK ("could not update 3rd-party recipes");
         }
     }

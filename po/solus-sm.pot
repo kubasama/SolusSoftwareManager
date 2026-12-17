@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: solus-sm\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 22:01+0100\n"
+"POT-Creation-Date: 2026-12-17 21:49+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -27,7 +27,7 @@ msgid "Solus repository"
 msgstr ""
 
 #: app/browse-page.vala:19 app/installed-page.vala:32
-#: backends/third-party/recipes.vala:61
+#: backends/third-party/recipes.vala:65
 msgid "Third Party"
 msgstr ""
 
@@ -1105,26 +1105,26 @@ msgstr ""
 msgid "Couldn't check: %s"
 msgstr ""
 
-#: app/notifier.vala:77
+#: app/notifier.vala:71
 #, c-format
 msgid "%d update available"
 msgid_plural "%d updates available"
 msgstr[0] ""
 msgstr[1] ""
 
-#: app/notifier.vala:158
+#: app/notifier.vala:152
 msgid "Restart to finish updating"
 msgstr ""
 
-#: app/notifier.vala:159
+#: app/notifier.vala:153
 msgid "Some installed updates take effect only after a restart."
 msgstr ""
 
-#: app/notifier.vala:207 app/window.vala:82 app/window.vala:102
+#: app/notifier.vala:201 app/window.vala:82 app/window.vala:102
 msgid "Software"
 msgstr ""
 
-#: app/notifier.vala:208
+#: app/notifier.vala:202
 msgid "Open Software"
 msgstr ""
 
@@ -1581,14 +1581,24 @@ msgstr ""
 msgid "Authorization was canceled or denied"
 msgstr ""
 
-#: backends/eopkg/helper-client.vala:387
+#: backends/eopkg/helper-client.vala:326
+#, c-format
+msgid "Downloading %s"
+msgstr ""
+
+#: backends/eopkg/helper-client.vala:330
+#, c-format
+msgid "Downloading %s · %d%%"
+msgstr ""
+
+#: backends/eopkg/helper-client.vala:400
 #, c-format
 msgid "%s + %d more"
 msgid_plural "%s + %d more"
 msgstr[0] ""
 msgstr[1] ""
 
-#: backends/eopkg/helper-client.vala:390
+#: backends/eopkg/helper-client.vala:403
 #: backends/flatpak/flatpak-backend.vala:692
 #: backends/snap/snap-backend.vala:334
 #, c-format
@@ -1858,19 +1868,19 @@ msgstr ""
 msgid "Discuss on the forum"
 msgstr ""
 
-#: backends/third-party/recipes.vala:50
+#: backends/third-party/recipes.vala:54
 msgid ""
 "Browse and install additional apps (Chrome, Spotify, Slack…), built from the "
 "vendor's download."
 msgstr ""
 
-#: backends/third-party/recipes.vala:58
+#: backends/third-party/recipes.vala:62
 msgid ""
 "Deprecated by Solus. Use the Flatpak or Solus package instead where "
 "available."
 msgstr ""
 
-#: backends/third-party/recipes.vala:73
+#: backends/third-party/recipes.vala:77
 msgid "Built on this computer from the vendor's download."
 msgstr ""
 

@@ -14,5 +14,14 @@ if os.environ.get("FAKE_EOPKG_PY_FAIL"):
 assert args[:3] == ["bi", "--ignore-safety", "-y"], args
 url, out = args[3], args[args.index("-O") + 1]
 name = url.rstrip("/").split("/")[-2]
+# Like eopkg's single-file fetch: a colored percentage rewritten with \r, then the result.
+# Small files can count past 100% (seen with eopkg.py 6 on pspec.xml).
+sys.stdout.write("\r99% pspec.xml\r1472% pspec.xml\rDownloaded pspec.xml\n")
+for pct in (0, 0, 12, 12, 50, 100):
+    sys.stdout.write(f"\r\x1b[33m{pct}%\x1b[0m {name}.deb")
+    sys.stdout.flush()
+sys.stdout.write(f"\r\x1b[32mDownloaded\x1b[0m {name}.deb\n")
+sys.stdout.write("a CRLF line\r\n")
+sys.stdout.flush()
 for f in (f"{name}-1.0-1-1-x86_64.eopkg", f"{name}-dbginfo-1.0-1-1-x86_64.eopkg"):
     open(os.path.join(out, f), "w").write("fake")

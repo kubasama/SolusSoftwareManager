@@ -1,4 +1,4 @@
-project('solus-sm', 'vala', 'c', version: '0.1.1', meson_version: '>= 0.64')
+project('solus-sm', 'vala', 'c', version: '0.1.3', meson_version: '>= 0.64')
 
 glib = dependency('glib-2.0')
 json_glib = dependency('json-glib-1.0')

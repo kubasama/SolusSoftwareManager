@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: solus-sm\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 22:01+0100\n"
+"POT-Creation-Date: 2026-12-17 21:49+0100\n"
 "PO-Revision-Date: 2026-12-05 00:00+0100\n"
 "Last-Translator: none\n"
 "Language-Team: none\n"
@@ -22,7 +22,7 @@ msgid "Solus repository"
 msgstr "Solus-Repository"
 
 #: app/browse-page.vala:19 app/installed-page.vala:32
-#: backends/third-party/recipes.vala:61
+#: backends/third-party/recipes.vala:65
 msgid "Third Party"
 msgstr "Drittanbieter"
 
@@ -1113,28 +1113,28 @@ msgstr "Wird geprüft …"
 msgid "Couldn't check: %s"
 msgstr "Prüfung fehlgeschlagen: %s"
 
-#: app/notifier.vala:77
+#: app/notifier.vala:71
 #, c-format
 msgid "%d update available"
 msgid_plural "%d updates available"
 msgstr[0] "%d Aktualisierung verfügbar"
 msgstr[1] "%d Aktualisierungen verfügbar"
 
-#: app/notifier.vala:158
+#: app/notifier.vala:152
 msgid "Restart to finish updating"
 msgstr "Neu starten, um die Aktualisierung abzuschließen"
 
-#: app/notifier.vala:159
+#: app/notifier.vala:153
 msgid "Some installed updates take effect only after a restart."
 msgstr ""
 "Einige installierte Aktualisierungen werden erst nach einem Neustart "
 "wirksam."
 
-#: app/notifier.vala:207 app/window.vala:82 app/window.vala:102
+#: app/notifier.vala:201 app/window.vala:82 app/window.vala:102
 msgid "Software"
 msgstr "Software"
 
-#: app/notifier.vala:208
+#: app/notifier.vala:202
 msgid "Open Software"
 msgstr "Software öffnen"
 
@@ -1602,14 +1602,24 @@ msgstr "%s kann nicht aus einem Repository neu installiert werden"
 msgid "Authorization was canceled or denied"
 msgstr "Die Legitimierung wurde abgebrochen oder verweigert"
 
-#: backends/eopkg/helper-client.vala:387
+#: backends/eopkg/helper-client.vala:326
+#, c-format
+msgid "Downloading %s"
+msgstr "%s wird heruntergeladen"
+
+#: backends/eopkg/helper-client.vala:330
+#, c-format
+msgid "Downloading %s · %d%%"
+msgstr "%s wird heruntergeladen · %d%%"
+
+#: backends/eopkg/helper-client.vala:400
 #, c-format
 msgid "%s + %d more"
 msgid_plural "%s + %d more"
 msgstr[0] "%s und %d weitere"
 msgstr[1] "%s und %d weitere"
 
-#: backends/eopkg/helper-client.vala:390
+#: backends/eopkg/helper-client.vala:403
 #: backends/flatpak/flatpak-backend.vala:692
 #: backends/snap/snap-backend.vala:334
 #, c-format
@@ -1886,7 +1896,7 @@ msgstr "Im Solus-Blog lesen"
 msgid "Discuss on the forum"
 msgstr "Im Forum diskutieren"
 
-#: backends/third-party/recipes.vala:50
+#: backends/third-party/recipes.vala:54
 msgid ""
 "Browse and install additional apps (Chrome, Spotify, Slack…), built from the"
 " vendor's download."
@@ -1894,7 +1904,7 @@ msgstr ""
 "Zusätzliche Apps (Chrome, Spotify, Slack …) durchsuchen und installieren, "
 "erstellt aus dem Download des Herstellers."
 
-#: backends/third-party/recipes.vala:58
+#: backends/third-party/recipes.vala:62
 msgid ""
 "Deprecated by Solus. Use the Flatpak or Solus package instead where "
 "available."
@@ -1902,7 +1912,7 @@ msgstr ""
 "Von Solus als veraltet eingestuft. Verwenden Sie stattdessen das Flatpak- "
 "oder Solus-Paket, falls verfügbar."
 
-#: backends/third-party/recipes.vala:73
+#: backends/third-party/recipes.vala:77
 msgid "Built on this computer from the vendor's download."
 msgstr "Auf diesem Computer aus dem Download des Herstellers erstellt."
 

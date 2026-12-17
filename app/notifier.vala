@@ -36,13 +36,7 @@ namespace SolusSM.App {
             s.apply_catalogs (registry);   // skip disabled sources
             s.apply_backends (registry);
             yield registry.load_all ();
-            if (registry.can_refresh_silently () && !registry.any_busy ()) {
-                try {
-                    yield registry.refresh_all (new QuietSink ());
-                } catch (Error e) {
-                    debug ("refresh: %s", e.message);   // use what we have
-                }
-            }
+            yield registry.refresh_silently (new QuietSink ());   // what can't refresh uses what it has
             var updates = yield registry.list_updates ();
             Snapshot.save (updates);
             Snapshot.mark_background_check ();
