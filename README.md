@@ -1,19 +1,39 @@
-# Software for Solus
+<h1 align="center">Software for Solus</h1>
 
-A software manager and updater for [Solus](https://getsol.us), written in Vala and GTK3 for the Budgie desktop,
-inspired by the old Solus Software Center.
-It shows updates from the Solus repository, Flathub and the Snap Store in one list. It can also browse,
-install and remove software.
+<p align="center">
+  A software manager and updater for <a href="https://getsol.us">Solus</a>, written in Vala and GTK3 for the Budgie desktop,
+  inspired by the old Solus Software Center.<br>
+  Updates from the Solus repository, Flathub and the Snap Store in one list, plus browsing, installing and removing software.
+</p>
 
-**Not affiliated with or endorsed by the Solus team.**
+<p align="center"><strong>Not affiliated with or endorsed by the Solus team.</strong></p>
+
+<p align="center">
+  <img src="screenshots/updates.png" alt="Updates: the weekly Solus sync notes above the list of updates" width="900">
+</p>
 
 > [!WARNING]
 > This app is not fully tested. Most things should work out of the box, but some actions could break the
 > system. Use it with caution.
 
-![Browse](screenshots/browse.png)
-
-![Installed](screenshots/installed.png)
+<table>
+  <tr>
+    <td width="50%"><img src="screenshots/browse.png" alt="Browsing for Firefox across the Solus repository, Flathub and the Snap Store"></td>
+    <td width="50%"><img src="screenshots/installed.png" alt="Installed software, searched and sorted"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Browse</b> every source at once</sub></td>
+    <td align="center"><sub><b>Installed</b> software from all sources</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="screenshots/update-groups.png" alt="Updates grouped by source: Solus and Flatpak"></td>
+    <td width="50%"><img src="screenshots/progress.png" alt="Installing updates: download progress per step"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Updates</b> grouped by source</sub></td>
+    <td align="center"><sub><b>Progress</b> step by step, with download sizes</sub></td>
+  </tr>
+</table>
 
 ## Features
 

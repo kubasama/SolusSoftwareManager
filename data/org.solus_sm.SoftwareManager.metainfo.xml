@@ -18,12 +18,20 @@
   <url type="vcs-browser">https://github.com/kubasama/SolusSoftwareManager</url>
   <screenshots>
     <screenshot type="default">
+      <caption>Updates from every source, with the weekly Solus sync notes</caption>
+      <image>https://raw.githubusercontent.com/kubasama/SolusSoftwareManager/main/screenshots/updates.png</image>
+    </screenshot>
+    <screenshot>
       <caption>Browsing the Solus repository, Flathub and the Snap Store</caption>
       <image>https://raw.githubusercontent.com/kubasama/SolusSoftwareManager/main/screenshots/browse.png</image>
     </screenshot>
     <screenshot>
       <caption>Installed software from every source</caption>
       <image>https://raw.githubusercontent.com/kubasama/SolusSoftwareManager/main/screenshots/installed.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Installing updates step by step</caption>
+      <image>https://raw.githubusercontent.com/kubasama/SolusSoftwareManager/main/screenshots/progress.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
