@@ -37,8 +37,7 @@
 
 ## Features
 
-- **Updates** from every source in one list, grouped by source. Solus updates are applied all together, as eopkg expects.
-  The weekly sync notes from the Solus blog are shown above the list.
+- **Updates** from every source in one list, grouped by source. The weekly sync notes from the Solus blog are shown above the list.
 - **Browse and install** from the Solus repository, Flatpak remotes, the Snap Store and the Third Party recipes,
   with app pages, screenshots, versions and install dates.
 - **Installed** software from all sources, sorted by name, size, install date or last update.
@@ -46,16 +45,14 @@
 - **Firmware** updates through fwupd.
 - **Maintenance**: cache cleanup, unused dependencies and runtimes, package checks and repair, rebuilding the
   package database, system triggers, boot manager update, and update history with roll back.
-- **Sources**: eopkg repositories and Flatpak remotes, with their order and colors.
 - **Background check** with a notification when updates are available.
-- Translations: German, Spanish, French, Italian, Polish.
 
 ## Install
 
 Download the `.eopkg` from the [latest release](https://github.com/kubasama/SolusSoftwareManager/releases/latest), then:
 
 ```sh
-sudo eopkg it ~/Downloads/solus-sm-*.eopkg
+sudo eopkg it ~/PathToDownload/solus-sm-*.eopkg
 ```
 
 The app is called **Software** in the menu (`solus-sm` from a terminal).
