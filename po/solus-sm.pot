@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: solus-sm\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-17 21:49+0100\n"
+"POT-Creation-Date: 2026-12-19 16:21+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -1600,7 +1600,7 @@ msgstr[1] ""
 
 #: backends/eopkg/helper-client.vala:403
 #: backends/flatpak/flatpak-backend.vala:692
-#: backends/snap/snap-backend.vala:334
+#: backends/snap/snap-backend.vala:352
 #, c-format
 msgid "%s of %s"
 msgstr ""
@@ -1634,7 +1634,7 @@ msgstr ""
 
 #: backends/eopkg/maintenance-tasks.vala:95
 #: backends/flatpak/flatpak-backend.vala:885
-#: backends/snap/snap-backend.vala:402
+#: backends/snap/snap-backend.vala:426
 msgid "None found"
 msgstr ""
 
@@ -1828,20 +1828,20 @@ msgstr ""
 msgid "flatpak repair failed (exit code %d)."
 msgstr ""
 
-#: backends/snap/snap-backend.vala:374
+#: backends/snap/snap-backend.vala:398
 #, c-format
 msgid "%s %s (revision %s)"
 msgstr ""
 
-#: backends/snap/snap-backend.vala:386
+#: backends/snap/snap-backend.vala:410
 msgid "Remove old Snap revisions"
 msgstr ""
 
-#: backends/snap/snap-backend.vala:387
+#: backends/snap/snap-backend.vala:411
 msgid "Earlier versions kept for rolling back."
 msgstr ""
 
-#: backends/snap/snap-backend.vala:402
+#: backends/snap/snap-backend.vala:426
 #, c-format
 msgid "%d old revision"
 msgid_plural "%d old revisions"

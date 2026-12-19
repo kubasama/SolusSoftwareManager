@@ -278,26 +278,50 @@ namespace SolusSM.Snap {
             body.set_string_member ("action", action);
             if (flag == "classic") body.set_boolean_member ("classic", true);
             if (revision != null) body.set_string_member ("revision", revision);
-            sink.set_phase (action == "remove" ? Phase.REMOVING : Phase.DOWNLOADING);
+            sink.set_phase (action == "remove" ? Phase.REMOVING : Phase.INSTALLING);
             sink.set_current_item ("%s %s".printf (action, p.name));
             sink.log_line ("snap %s %s%s".printf (action, p.pkg_ref.id, revision != null ? " (revision " + revision + ")" : ""));
             var r = yield client.post ("/v2/snaps/" + Uri.escape_string (p.pkg_ref.id, null, true), body, c);
             if (r.change == null) throw new BackendError.FAILED ("snapd did not start a change");
-            yield follow (r.change, p.name, sink, c);
+            yield follow (r.change, p, sink, c);
         }
 
-        /* Polls a change until it's done and reports its tasks. */
-        private async void follow (string change_id, string label, ProgressSink sink, Cancellable? c) throws Error {
-            var started = new HashTable<string, bool> (str_hash, str_equal);
-            string last_summary = "";
+        /* One step per kind of change; see follow (). */
+        public override PlanStep[] plan_steps (Plan plan) {
+            PlanStep[] r = {};
+            if (plan.to_remove.length > 0) r += new PlanStep (Phase.REMOVING);
+            if (plan.to_install.length + plan.to_upgrade.length > 0) r += new PlanStep (Phase.INSTALLING);
+            return r;
+        }
+
+        /* The snap a task's summary names ('Download snap "core24" ...'), by the package's name if it is the package. */
+        private static string snap_in (string summary, Package p) {
+            int a = summary.index_of ("\"");
+            int b = a >= 0 ? summary.index_of ("\"", a + 1) : -1;
+            if (b <= a + 1) return p.name;
+            var snap = summary.substring (a + 1, b - a - 1);
+            return snap == p.pkg_ref.id ? p.name : snap;
+        }
+
+        /*
+         * Polls a change until it's done and reports its tasks. A change is one
+         * step (Installing or Removing): snapd interleaves downloads and setup
+         * tasks, also of the snaps it pulls in (core24, snapd), so its tasks are
+         * shown on the item line, not as steps. Each task is logged once.
+         */
+        private async void follow (string change_id, Package p, ProgressSink sink, Cancellable? c) throws Error {
+            var logged = new HashTable<string, bool> (str_hash, str_equal);
+            var downloading = new HashTable<string, bool> (str_hash, str_equal);
             while (true) {
                 var r = yield client.get_json ("/v2/changes/" + change_id, c);
                 var o = r.object ();
                 int64 done_sum = 0, total_sum = 0;
-                int64 dl_done = 0, dl_total = 0;   // bytes of the download tasks
+                string? doing = null, doing_download = null;
                 if (o.has_member ("tasks")) {
-                    o.get_array_member ("tasks").foreach_element ((a, i, node) => {
-                        var t = node.get_object ();
+                    var tasks = o.get_array_member ("tasks");
+                    for (uint i = 0; i < tasks.get_length (); i++) {
+                        var t = tasks.get_object_element (i);
+                        var id = t.get_string_member_with_default ("id", i.to_string ());
                         var status = t.get_string_member_with_default ("status", "");
                         var summary = t.get_string_member_with_default ("summary", "");
                         int64 done = 0, total = 1;
@@ -307,36 +331,36 @@ namespace SolusSM.Snap {
                             total = int64.max (1, pr.get_int_member_with_default ("total", 1));
                         }
                         if (status == "Done") done = total;
-                        if (summary.has_prefix ("Download") && total > 1) { dl_done += done; dl_total += total; }
                         done_sum += done * 100 / total;
                         total_sum += 100;
-                        // Downloads report bytes.
-                        if (status == "Doing" && total > 1) {
-                            if (!started.contains (summary)) {
-                                started.insert (summary, true);
-                                sink.item_started (label, total);
-                            }
-                            sink.item_progress (label, done);
-                        } else if (status == "Done" && started.contains (summary) && started.lookup (summary)) {
-                            started.insert (summary, false);
-                            sink.item_finished (label);
-                        }
-                        if (status == "Doing" && summary != last_summary) {
-                            last_summary = summary;
-                            sink.set_current_item (summary);
+
+                        if ((status == "Doing" || status == "Done") && !logged.contains (id)) {
+                            logged.insert (id, true);
                             sink.log_line (summary);
-                            if (summary.has_prefix ("Download")) sink.set_phase (Phase.DOWNLOADING);
-                            else if (summary.down ().has_prefix ("remove")) sink.set_phase (Phase.REMOVING);
-                            else sink.set_phase (Phase.INSTALLING);
                         }
-                        // While downloading, the item line shows the bytes.
-                        if (status == "Doing" && total > 1 && summary.has_prefix ("Download"))
-                            sink.set_current_item ("%s  %s".printf (label, _("%s of %s").printf (format_size (done), format_size (total))));
-                    });
+                        bool download = t.get_string_member_with_default ("kind", "") == "download-snap"
+                                        || summary.has_prefix ("Download");
+                        if (download && total > 1) {
+                            var name = snap_in (summary, p);
+                            if (status == "Doing") {
+                                if (!downloading.contains (id)) {
+                                    downloading.insert (id, true);
+                                    sink.item_started (name, total);
+                                }
+                                sink.item_progress (name, done);
+                                if (doing_download == null)
+                                    doing_download = "%s  %s".printf (name, _("%s of %s").printf (format_size (done), format_size (total)));
+                            } else if (status == "Done" && downloading.contains (id) && downloading.lookup (id)) {
+                                downloading.insert (id, false);
+                                sink.item_finished (name);
+                            }
+                        }
+                        if (status == "Doing" && doing == null) doing = summary;
+                    }
                 }
-                // While downloading, the bar follows the bytes.
-                if (last_summary.has_prefix ("Download") && dl_total > 0) sink.set_progress ((double) dl_done / dl_total);
-                else if (total_sum > 0) sink.set_progress ((double) done_sum / total_sum);
+                var item = doing_download ?? doing;
+                if (item != null) sink.set_current_item (item);
+                if (total_sum > 0) sink.set_progress ((double) done_sum / total_sum);
                 if (o.get_boolean_member_with_default ("ready", false)) {
                     var status = o.get_string_member_with_default ("status", "");
                     var err = o.get_string_member_with_default ("err", "");

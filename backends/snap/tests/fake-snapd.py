@@ -98,16 +98,26 @@ class H(http.server.BaseHTTPRequestHandler):
             if not c: return error(self, 404, "no such change")
             c["polls"] += 1
             p = c["polls"]
-            dl = {"kind": "download-snap", "summary": f'Download snap "{c["snap"]}"',
+            dl = {"id": "2", "kind": "download-snap", "summary": f'Download snap "{c["snap"]}" (7) from channel "stable"',
                   "status": "Done" if p >= 3 else "Doing",
                   "progress": {"label": c["snap"], "done": min(p, 3) * 1000, "total": 3000}}
-            setup = {"kind": "link-snap", "summary": f'Make snap "{c["snap"]}" available',
+            setup = {"id": "3", "kind": "link-snap", "summary": f'Make snap "{c["snap"]}" available',
                      "status": "Done" if p >= 3 else "Do", "progress": {"label": "", "done": 1 if p >= 3 else 0, "total": 1}}
+            tasks = [dl, setup] if c["action"] != "remove" else [setup]
+            if c["action"] == "install" and c["snap"] == "spotify":
+                # Like real snapd: a base snap is pulled in, its download and setup
+                # interleaved with the app's, several tasks Doing at once.
+                tasks = [{"id": "10", "kind": "download-snap", "summary": 'Download snap "core24" (2322) from channel "stable"',
+                          "status": "Done" if p >= 2 else "Doing", "progress": {"label": "core24", "done": min(p, 2) * 1000, "total": 2000}},
+                         {"id": "11", "kind": "setup-profiles", "summary": 'Setup snap "core24" (2322) security profiles',
+                          "status": "Done" if p >= 3 else ("Doing" if p == 2 else "Do"), "progress": {"done": 0, "total": 1}},
+                         {"id": "12", "kind": "setup-profiles", "summary": "Process delayed security backend side effects for affected snaps",
+                          "status": "Done" if p >= 3 else ("Doing" if p == 2 else "Do"), "progress": {"done": 0, "total": 1}}] + tasks
             ready = p >= 3
             if ready and not c["applied"]:
                 apply_change(c); c["applied"] = True
             return sync(self, {"id": c["id"], "status": "Done" if ready else "Doing", "ready": ready,
-                               "tasks": [dl, setup] if c["action"] != "remove" else [setup], "err": ""})
+                               "tasks": tasks, "err": ""})
         if u.path == "/v2/_log":
             return sync(self, LOG)
         error(self, 404, "not found")

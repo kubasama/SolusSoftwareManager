@@ -5,13 +5,21 @@ using SolusSM.Test;
 class Sink : Object, ProgressSink {
     public GenericArray<string> files = new GenericArray<string> ();
     public double last = 0;
-    public void set_phase (Phase p) {}
+    public GenericArray<string> phases = new GenericArray<string> ();
+    public void set_phase (Phase p) { phases.add (p.to_string ()); }
     public void set_progress (double f) { last = f; }
     public GenericArray<string> items = new GenericArray<string> ();
     public void set_current_item (string? s) { if (s != null) items.add (s); }
-    public void log_line (string l) {}
+    public GenericArray<string> logs = new GenericArray<string> ();
+    public void log_line (string l) { logs.add (l); }
     public void item_started (string n, int64 t) { files.add ("start " + n); }
     public void item_finished (string n) { files.add ("done " + n); }
+}
+
+string join (string sep, GenericArray<string> a) {
+    var sb = new StringBuilder ();
+    foreach (var x in a) { if (sb.len > 0) sb.append (sep); sb.append (x); }
+    return sb.str;
 }
 
 Package? named (GenericArray<Package> l, string id) {
@@ -59,11 +67,18 @@ async void run (string socket) {
         check (plan.warnings.length == 1 && plan.warnings[0].kind == WarningKind.FULL_SYSTEM_ACCESS, "classic warning");
         var sink = new Sink ();
         yield be.execute (plan, sink);
-        check (sink.files.length == 2 && sink.files[0] == "start Spotify" && sink.files[1] == "done Spotify",
-               "download shown as a file row");
+        var files = join (",", sink.files);
+        check (files == "start core24,start Spotify,done core24,done Spotify", "both downloads shown as file rows: " + files);
         bool bytes = false;
-        foreach (var it in sink.items) if (it == "Spotify  %s of %s".printf (format_size (1000), format_size (3000))) bytes = true;
+        foreach (var it in sink.items) if (it == "Spotify  %s of %s".printf (format_size (2000), format_size (3000))) bytes = true;
         check (bytes, "download bytes on the item line");
+        check (sink.phases.length == 1 && sink.phases[0] == Phase.INSTALLING.to_string (),
+               "one Installing step, however tasks interleave: " + join (",", sink.phases));
+        var seen = new HashTable<string, bool> (str_hash, str_equal);
+        bool once = true;
+        foreach (var l in sink.logs) { if (l in seen && !l.has_prefix ("snap ")) once = false; seen.insert (l, true); }
+        check (once && sink.logs.length == 6, "each task logged once: " + join (" | ", sink.logs));
+        check (be.plan_steps (plan).length == 1, "one planned step for an install");
         check (sink.last > 0.99, "finished at 100%");
         check (named (yield be.list_installed (), "spotify") != null, "spotify installed after the change");
 
