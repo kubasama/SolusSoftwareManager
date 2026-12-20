@@ -175,6 +175,10 @@ namespace SolusSM.Mock {
         public UpdateNotesProvider? update_notes () { return notes_provider; }
         public bool installs_need_current_system () { return needs_current_system; }
         public string short_name () { return title ?? display_name; }
+        public string repository_title () { return source == SourceKind.SYSTEM ? "Solus repository" : display_name; }
+        public string repository_note () { return source == SourceKind.SYSTEM ? "Apps from the Solus repository." : ""; }
+        public string search_hint () { return source == SourceKind.SYSTEM ? "Search Solus and Flatpak" : ""; }
+        public string tool_name () { return source == SourceKind.SYSTEM ? "eopkg" : short_name (); }
         public bool can_be_disabled () { return source != SourceKind.SYSTEM; }
         public bool can_remove () { return source != SourceKind.FIRMWARE; }
         public string updates_note () { return note; }

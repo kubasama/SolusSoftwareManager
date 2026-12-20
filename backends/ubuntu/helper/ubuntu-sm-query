@@ -1,0 +1,499 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""
+ubuntu-sm-query: the read-only half of the ubuntu backend.
+
+It runs as the normal user and never gets privileges: no pkexec, no root. It reads
+apt's state through python-apt (apt does the pinning, the phased updates and the
+dependency resolution, so the answers match `apt`) and answers in JSON.
+
+  ubuntu-sm-query serve              one process for the whole session. A request per
+                                     line on stdin: {"id": 1, "cmd": "search", "args": ["gimp"]}
+                                     and a reply per line on stdout:
+                                     {"id": 1, "ok": true, "result": ...}
+  ubuntu-sm-query CMD [ARG...]       the same for one command, for scripts and tests
+
+Commands: info installed updates search details plan sources reload ping
+
+Where a package version comes from ("source") is what the badges show:
+
+  kind       ubuntu | ppa | other | local
+  component  main restricted universe multiverse (ubuntu), esm-apps, esm-infra (Ubuntu Pro)
+  pocket     release updates security backports proposed
+  ppa        "owner/name" of a Launchpad PPA
+
+Origin: in a Release file is written by whoever runs the repository, so these labels
+are information for the user and not a security boundary. What decides whether
+apt installs something is its signature check, as always.
+"""
+import json
+import os
+import re
+import sys
+
+import apt
+import apt_pkg
+
+# ---- test hooks -------------------------------------------------------------------
+# Only honoured when not running as root, so a root process can't be pointed at other
+# files through the environment. The helper that changes the system has the same rule.
+HOOKS = {}
+if os.geteuid() != 0:
+    for _env, _key in (("SM_APT_SOURCEPARTS", "Dir::Etc::sourceparts"),
+                       ("SM_APT_SOURCELIST", "Dir::Etc::sourcelist"),
+                       ("SM_APT_LISTS", "Dir::State::lists"),
+                       ("SM_APT_CACHE", "Dir::Cache"),
+                       ("SM_APT_STATUS", "Dir::State::status")):
+        if os.environ.get(_env):
+            apt_pkg.config.set(_key, os.environ[_env])
+            HOOKS[_env] = os.environ[_env]
+    if "SM_APT_SOURCEPARTS" in HOOKS and "SM_APT_SOURCELIST" not in HOOKS:
+        apt_pkg.config.set("Dir::Etc::sourcelist", "/dev/null")
+    if os.environ.get("SM_APT_CONFIG"):
+        # A whole apt configuration (directories, architecture, no pins) for a test system.
+        apt_pkg.init_config()
+        apt_pkg.read_config_file(apt_pkg.config, os.environ["SM_APT_CONFIG"])
+        HOOKS["SM_APT_CONFIG"] = os.environ["SM_APT_CONFIG"]
+
+
+def _hook(name, default):
+    return HOOKS.get(name) or (os.environ.get(name) if os.geteuid() != 0 else None) or default
+
+
+OS_RELEASE = _hook("SM_OS_RELEASE", "/etc/os-release")
+REBOOT_PKGS = _hook("SM_REBOOT_PKGS", "/var/run/reboot-required.pkgs")
+REBOOT_FLAG = _hook("SM_REBOOT_FLAG", "/var/run/reboot-required")
+DPKG_INFO = _hook("SM_DPKG_INFO", "/var/lib/dpkg/info")
+
+COMPONENTS = ("main", "restricted", "universe", "multiverse")
+POCKET_ORDER = {"security": 0, "updates": 1, "release": 2, "backports": 3, "proposed": 4}
+LP_HOSTS = ("ppa.launchpadcontent.net", "ppa.launchpad.net", "private-ppa.launchpadcontent.net")
+ESM_ORIGINS = ("UbuntuESM", "UbuntuESMApps")
+
+
+def os_release():
+    d = {}
+    try:
+        with open(OS_RELEASE) as f:
+            for line in f:
+                k, _, v = line.strip().partition("=")
+                if k:
+                    d[k] = v.strip('"')
+    except OSError:
+        pass
+    return d
+
+
+def distro():
+    """Ubuntu itself, or a derivative (Mint, Pop!_OS) whose archive is Ubuntu's."""
+    r = os_release()
+    ids = {r.get("ID", ""), *r.get("ID_LIKE", "").split()}
+    return {
+        "id": r.get("ID", ""),
+        "name": r.get("NAME", ""),
+        "is_ubuntu": "ubuntu" in ids,
+        "is_derivative": r.get("ID") != "ubuntu" and "ubuntu" in ids,
+        # UBUNTU_CODENAME is the Ubuntu base on derivatives; VERSION_CODENAME is not.
+        "codename": r.get("UBUNTU_CODENAME") or r.get("VERSION_CODENAME", ""),
+        "version_id": r.get("VERSION_ID", ""),
+    }
+
+
+DISTRO = distro()
+
+
+def pocket_of(archive, codename):
+    if archive == codename:
+        return "release"
+    if archive.startswith(codename + "-"):
+        return archive[len(codename) + 1:]
+    return archive
+
+
+def ppa_from_index_file(filename):
+    """'ppa.launchpadcontent.net_owner_name_ubuntu_dists_...' -> 'owner/name'.
+
+    Launchpad names can't contain '_', so apt's '/' -> '_' mapping is unambiguous. Splitting
+    the Origin 'LP-PPA-<owner>-<name>' is not: owners and PPA names can both contain '-'.
+    The host is looked for anywhere in the name, since a caching proxy puts its own in front.
+    """
+    parts = os.path.basename(filename).split("_dists_")[0].split("_")
+    for i, part in enumerate(parts):
+        if part in LP_HOSTS and len(parts) >= i + 3:
+            return "%s/%s" % (parts[i + 1], parts[i + 2])
+    return None
+
+
+def ppa_from_uri(uri):
+    """'https://ppa.launchpadcontent.net/owner/name/ubuntu/' -> 'owner/name'. As above, the
+    host is looked for anywhere, for a proxy in front of Launchpad."""
+    parts = [p for p in uri.split("/") if p]
+    for i, part in enumerate(parts):
+        if part in LP_HOSTS and len(parts) >= i + 3:
+            return "%s/%s" % (parts[i + 1], parts[i + 2])
+    return None
+
+
+def classify(pf, idx):
+    """One package file (apt_pkg.PackageFile) and its index as a source.
+
+    The index knows whether apt verified the repository's signature."""
+    trusted = bool(idx is not None and idx.is_trusted)
+    archive = pf.archive or ""
+    origin = pf.origin or ""
+    comp = pf.component or ""
+    codename = DISTRO["codename"]
+    base = {"archive": archive, "origin": origin, "label": pf.label or "", "site": pf.site or "",
+            "ppa": None, "component": comp, "pocket": pocket_of(archive, codename), "security": False}
+    if origin == "Ubuntu" and trusted and comp in COMPONENTS:
+        base["kind"] = "ubuntu"
+    elif origin in ESM_ORIGINS:
+        # Ubuntu Pro: esm-infra covers main, esm-apps covers universe.
+        base.update(kind="ubuntu", component="esm-apps" if "-apps" in archive else "esm-infra", pocket="security")
+    elif origin.startswith("LP-PPA-"):
+        # Without a Launchpad address to read it from, the Origin is all there is: "owner-name".
+        base.update(kind="ppa", ppa=ppa_from_index_file(pf.filename) or origin[len("LP-PPA-"):])
+    else:
+        base.update(kind="other", pocket=archive)
+    base["security"] = base["pocket"] == "security"
+    return base
+
+
+LOCAL = {"kind": "local", "component": "", "pocket": "", "archive": "now", "origin": "",
+         "label": "", "ppa": None, "site": "", "security": False}
+
+
+def source_of(version):
+    """Where one Version comes from. Several indexes can carry it (noble-updates and
+    noble-security), so this takes the most specific: security before updates before release."""
+    best = None
+    sources = version.package._pcache._list
+    for pf, _offset in version._cand.file_list:
+        if (pf.archive or "") == "now" or pf.not_source:      # the dpkg status file
+            continue
+        src = classify(pf, sources.find_index(pf))
+        rank = POCKET_ORDER.get(src["pocket"], 9)
+        if best is None or rank < best[0]:
+            best = (rank, src)
+    return best[1] if best else dict(LOCAL)
+
+
+def snap_stub(version):
+    """firefox, chromium and thunderbird are debs that only install a snap. The giveaway is
+    the one-line summary, not the long description."""
+    t = ((version.summary or "") + " " + (version.description or "")).lower()
+    return "transitional" in t and "snap" in t
+
+
+def launchable(name):
+    """The desktop file of an installed package, from dpkg's file list.
+
+    dpkg names the list after the package, with the architecture added for packages that
+    can be installed for several ("libfoo:amd64.list"), which apt shows as plain "libfoo"
+    on the native architecture.
+    """
+    arch = apt_pkg.config.find("APT::Architecture")
+    for fn in (name + ".list", "%s:%s.list" % (name, arch)):
+        try:
+            with open(os.path.join(DPKG_INFO, fn)) as f:
+                for line in f:
+                    line = line.rstrip("\n")
+                    if line.startswith("/usr/share/applications/") and line.endswith(".desktop"):
+                        return os.path.basename(line)
+            return None
+        except OSError:
+            continue
+    return None
+
+
+class State:
+    def __init__(self):
+        self.cache = None
+        self._index = None
+        self._reboot = None
+
+    def open(self):
+        if self.cache is None:
+            self.cache = apt.Cache()
+        return self.cache
+
+    def reload(self):
+        self.cache = None
+        self._index = None
+        self._reboot = None
+        self.open()
+        return {"packages": len(self.cache)}
+
+    # ---- rows ---------------------------------------------------------------------
+    def reboot_set(self):
+        if self._reboot is None:
+            self._reboot = set()
+            try:
+                with open(REBOOT_PKGS) as f:
+                    self._reboot = {l.strip() for l in f if l.strip()}
+            except OSError:
+                pass
+        return self._reboot
+
+    def row(self, pkg, with_launchable=False):
+        cand, inst = pkg.candidate, pkg.installed
+        cur = cand or inst
+        r = {
+            "name": pkg.name,
+            "summary": cur.summary if cur else "",
+            "installed_version": inst.version if inst else None,
+            "available_version": cand.version if cand else None,
+            "installed_size": cur.installed_size if cur else 0,
+            "download_size": cand.size if cand else 0,
+            "auto_installed": bool(inst and pkg.is_auto_installed),
+            "upgradable": bool(inst and pkg.is_upgradable),
+            "section": cur.section if cur else "",
+            "needs_reboot": bool(inst and pkg.shortname in self.reboot_set()),
+            "essential": bool(inst and pkg.essential),
+        }
+        if cand:
+            r["available_from"] = source_of(cand)
+            r["snap_stub"] = snap_stub(cand)
+        if inst:
+            src = source_of(inst)
+            # An installed version that is in no index is superseded (an update is pending: the
+            # archive only lists its newest version) or really local (dpkg -i, or its source was
+            # removed). Only the second is "local", as in `apt list`.
+            if src["kind"] == "local" and r["upgradable"]:
+                r["installed_from"] = None
+                r["is_local"] = False
+            else:
+                r["installed_from"] = src
+                r["is_local"] = src["kind"] == "local"
+            if with_launchable:
+                r["launchable"] = launchable(pkg.name)
+        return r
+
+    def installed_packages(self):
+        """Walks apt's own package list for installed ones, without making an apt.Package of each."""
+        cache = self.open()
+        for p in cache._cache.packages:
+            if p.current_ver is not None:
+                yield cache[p.get_fullname(True)]
+
+    # ---- commands -----------------------------------------------------------------
+    def cmd_ping(self, args):
+        return "pong"
+
+    def cmd_reload(self, args):
+        return self.reload()
+
+    def cmd_info(self, args):
+        cache = self.open()
+        comps, ppas = set(), {}
+        for pf in cache._cache.file_list:
+            if (pf.archive or "") == "now" or pf.not_source:
+                continue
+            src = classify(pf, cache._list.find_index(pf))
+            if src["kind"] == "ubuntu":
+                comps.add(src["component"])
+            elif src["kind"] == "ppa" and src["ppa"]:
+                ppas.setdefault(src["ppa"], {"id": src["ppa"], "origin": src["origin"],
+                                             "label": src["label"], "suite": src["archive"]})
+        return {"distro": DISTRO, "packages": len(cache),
+                "components": sorted(c for c in comps if c in COMPONENTS) +
+                              sorted(c for c in comps if c not in COMPONENTS),
+                "ppas": sorted(ppas.values(), key=lambda p: p["id"]),
+                "reboot_required": os.path.exists(REBOOT_FLAG)}
+
+    def cmd_installed(self, args):
+        return [self.row(p, True) for p in self.installed_packages()]
+
+    def cmd_updates(self, args):
+        return [self.row(p) for p in self.installed_packages() if p.is_upgradable]
+
+    def search_index(self):
+        if self._index is None:
+            self._index = []
+            for p in self.open():
+                c = p.candidate
+                if c:
+                    self._index.append((p.name, (c.summary or "").lower(), p))
+        return self._index
+
+    def cmd_search(self, args):
+        words = [w for w in " ".join(args).lower().split() if w]
+        if not words:
+            return []
+        hits = []
+        for name, summary, p in self.search_index():
+            if not all(w in name or w in summary for w in words):
+                continue
+            first = words[0]
+            rank = 0 if name == first else 1 if name.startswith(first) else 2 if first in name else 3
+            hits.append((rank, len(name), name, p))
+        hits.sort(key=lambda t: t[:3])
+        out = []
+        for _r, _l, _n, p in hits:
+            row = self.row(p)
+            # firefox-locale-xx and friends are snap stubs too: pure noise in a search.
+            if row.get("snap_stub") and "-locale-" in p.name:
+                continue
+            out.append(row)
+            if len(out) >= 300:
+                break
+        return out
+
+    def cmd_details(self, args):
+        cache = self.open()
+        name = args[0]
+        if name not in cache:
+            raise KeyError("no such package: " + name)
+        p = cache[name]
+        v = p.candidate or p.installed
+        if v is None:
+            raise KeyError("no version of " + name)
+
+        def deps(kind):
+            out = []
+            for group in v.get_dependencies(kind):
+                out.append(" | ".join(d.rawstr for d in group.or_dependencies))
+            return out
+
+        rec = v.record
+        row = self.row(p, True)
+        row.update({
+            "description": v.description or "",
+            "homepage": v.homepage or "",
+            "maintainer": rec.get("Maintainer", ""),
+            "section": v.section,
+            "priority": v.priority,
+            "source_package": v.source_name,
+            "architecture": v.architecture,
+            "depends": deps("Depends") + deps("PreDepends"),
+            "recommends": deps("Recommends"),
+        })
+        return row
+
+    def cmd_plan(self, args):
+        """Resolves in memory. No root and no lock, and nothing is written."""
+        want = {"--install": [], "--remove": [], "--upgrade": []}
+        cur = None
+        for a in args:
+            if a in want:
+                cur = a
+            elif cur:
+                want[cur].append(a)
+        cache = self.open()
+        cache.clear()
+        plan = {"warnings": []}
+        try:
+            with cache.actiongroup():
+                for n in want["--install"]:
+                    if n not in cache:
+                        plan["warnings"].append({"kind": "not_found", "args": [n]}); continue
+                    if cache[n].is_installed and not cache[n].is_upgradable:
+                        plan["warnings"].append({"kind": "already_installed", "args": [n]}); continue
+                    try:
+                        cache[n].mark_install(auto_fix=True, auto_inst=True)
+                    except SystemError as e:
+                        plan["warnings"].append({"kind": "dependency_unavailable", "args": [n, str(e)]})
+                for n in want["--upgrade"]:
+                    if n not in cache or not cache[n].is_installed:
+                        plan["warnings"].append({"kind": "not_installed", "args": [n]}); continue
+                    if not cache[n].is_upgradable:
+                        plan["warnings"].append({"kind": "no_update", "args": [n]}); continue
+                    cache[n].mark_upgrade()
+                for n in want["--remove"]:
+                    if n not in cache or not cache[n].is_installed:
+                        plan["warnings"].append({"kind": "not_installed", "args": [n]}); continue
+                    cache[n].mark_delete(auto_fix=True, purge=False)
+            ch = list(cache.get_changes())
+            # marked_upgrade is also true for a package that is new: tell them apart by is_installed.
+            plan["to_install"] = [self.row(p) for p in ch if p.marked_install and not p.is_installed]
+            plan["to_upgrade"] = [self.row(p) for p in ch if p.is_installed and (p.marked_upgrade or p.marked_downgrade)]
+            plan["to_remove"] = [self.row(p) for p in ch if p.marked_delete]
+            changed = {p.name for p in ch}
+            if want["--remove"]:
+                # Dependencies nothing needs once these are gone: offered, not removed.
+                plan["unneeded"] = [self.row(p) for p in self.installed_packages()
+                                    if p.is_auto_removable and p.name not in changed]
+            else:
+                plan["unneeded"] = []
+            plan["download_size"] = cache.required_download
+            plan["disk_delta"] = cache.required_space
+            plan["broken"] = cache.broken_count
+            plan["needs_reboot"] = any(p.marked_install or p.marked_upgrade for p in ch) and \
+                any(re.match(r"linux-(image|modules|base)|libc6$|systemd$", p.shortname) for p in ch)
+            return plan
+        finally:
+            cache.clear()
+
+    def cmd_sources(self, args):
+        """What apt reads: one entry per repository and suite, with its components.
+
+        "kind" is what apt loaded from it, by the same rules as for packages, so a repository that
+        only uses the release's name as its suite (Docker's does) is not taken for Ubuntu's own.
+        It is "unknown" until the lists have been downloaded once."""
+        cache = self.open()
+        loaded = {}
+        for pf in cache._cache.file_list:
+            if (pf.archive or "") != "now" and not pf.not_source:
+                loaded[pf.filename] = classify(pf, cache._list.find_index(pf))
+        sl = apt_pkg.SourceList()
+        sl.read_main_list()
+        out = []
+        # "http://archive.ubuntu.com/ubuntu noble/main amd64 Packages (/var/lib/apt/lists/...)"
+        pat = re.compile(r"^(\S+) (\S+)/(\S+) (\S+) Packages\b.*\((/[^)]*)\)$")
+        for meta in sl.list:
+            comps, kinds, ppa = [], set(), ppa_from_uri(meta.uri)
+            for idx in meta.index_files:
+                m = pat.match(idx.describe)
+                if not m:
+                    continue
+                if m.group(3) not in comps:
+                    comps.append(m.group(3))
+                src = loaded.get(m.group(5))
+                if src:
+                    kinds.add(src["kind"])
+                    ppa = ppa or src["ppa"]
+            if not comps:
+                continue          # deb-src only
+            kind = "unknown" if not kinds else "ubuntu" if kinds == {"ubuntu"} else "ppa" if "ppa" in kinds else "other"
+            out.append({"uri": meta.uri, "suite": meta.dist, "components": comps, "kind": kind,
+                        "trusted": bool(meta.is_trusted), "ppa": ppa if kind == "ppa" else None})
+        return out
+
+    def run(self, cmd, args):
+        fn = getattr(self, "cmd_" + cmd, None)
+        if fn is None or cmd.startswith("_"):
+            raise ValueError("unknown command: " + cmd)
+        return fn(args)
+
+
+def serve():
+    state = State()
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        rid = None
+        try:
+            req = json.loads(line)
+            rid = req["id"]
+            result = state.run(str(req["cmd"]), [str(a) for a in req.get("args", [])])
+            out = {"id": rid, "ok": True, "result": result}
+        except Exception as e:                    # one bad request must not end the session
+            out = {"id": rid, "ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+        sys.stdout.write(json.dumps(out) + "\n")
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.stderr.write(__doc__)
+        sys.exit(2)
+    if sys.argv[1] == "serve":
+        serve()
+    else:
+        try:
+            json.dump(State().run(sys.argv[1], sys.argv[2:]), sys.stdout, indent=1)
+            print()
+        except Exception as e:
+            sys.stderr.write("%s\n" % e)
+            sys.exit(1)

@@ -210,6 +210,23 @@ namespace SolusSM {
         public virtual CatalogInfo[] optional_catalogs () { return {}; }
         public virtual void set_catalog_enabled (string catalog_id, bool enabled) {}
 
+        /*
+         * How the UI names this backend, so the app never has to know which
+         * distribution it runs on. Only the system package manager (SourceKind.SYSTEM)
+         * is asked for these.
+         */
+        /* The entry in the Browse and Installed source filters: "Solus repository". */
+        public virtual string repository_title () { return display_name; }
+        /* A line under it in Preferences: "Apps from the Solus repository." */
+        public virtual string repository_note () { return ""; }
+        /* Placeholder of the Browse search box, "" for the generic one. */
+        public virtual string search_hint () { return ""; }
+        /* The command line tool behind it, for badges: "eopkg", "apt". */
+        public virtual string tool_name () { return short_name (); }
+
+        /* What to tell the user when the package manager is busy; "" for the app's generic text. */
+        public virtual string busy_message () { return ""; }
+
         /* Whether another process is using the package manager right now. */
         public virtual bool is_busy () { return false; }
 

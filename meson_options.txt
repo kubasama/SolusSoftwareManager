@@ -7,6 +7,8 @@ option('flatpak', type: 'feature', value: 'auto',
   description: 'Flatpak backend (libflatpak), system and user installations')
 option('snap', type: 'feature', value: 'auto',
   description: 'Snap backend (snapd REST API over /run/snapd.socket)')
+option('ubuntu', type: 'feature', value: 'auto',
+  description: 'Ubuntu backend (apt/deb): archive components, PPAs, root helper and polkit policy')
 option('firmware', type: 'feature', value: 'auto',
   description: 'Device firmware updates through fwupdmgr (fwupd)')
 

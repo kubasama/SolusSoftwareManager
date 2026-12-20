@@ -74,14 +74,41 @@ namespace SolusSM.App.Util {
         } catch (Error e) { }
     }
 
+    /* What the origin badge says when hovered: the backend's detail, or that it is installed from here. */
+    private string? badge_tip (Package p) {
+        if (p.origin_detail != null) {
+            return p.state != PackageState.AVAILABLE ? _("Installed from %s").printf (p.origin_detail) : p.origin_detail;
+        }
+        return p.state != PackageState.AVAILABLE ? _("Installed from here") : null;
+    }
+
     /* Origin badge in its kind's color, with a check mark if installed. */
     public Gtk.Widget source_badge (Package p) {
         string css = "src-" + SourceKinds.of (p);
         string text = Format.origin_label (p);
         if (p.state != PackageState.AVAILABLE) text = "✓ " + text;
         var b = badge (text, css);
-        if (p.state != PackageState.AVAILABLE) b.tooltip_text = _("Installed from here");
+        b.tooltip_text = badge_tip (p);
         return b;
+    }
+
+    /* The distribution's own package manager, null if none is registered. */
+    public Backend? system_backend (BackendRegistry registry) {
+        foreach (var b in registry.get_backends (true)) if (b.source == SourceKind.SYSTEM) return b;
+        return null;
+    }
+
+    /* "Solus repository", "Ubuntu repository": the system backend names it. */
+    public string repository_title (BackendRegistry registry) {
+        var b = system_backend (registry);
+        return b != null ? b.repository_title () : _("Software repository");
+    }
+
+    /* Placeholder of the Browse search box. */
+    public string search_hint (BackendRegistry registry) {
+        var b = system_backend (registry);
+        var hint = b != null ? b.search_hint () : "";
+        return hint != "" ? hint : _("Search software");
     }
 
     /* Free bytes on the filesystem of path, -1 if unknown. */
@@ -173,8 +200,7 @@ namespace SolusSM.App.Util {
     public BadgeSpec source_badge_spec (Package p) {
         string text = Format.origin_label (p);
         bool installed = p.state != PackageState.AVAILABLE;
-        return { installed ? "✓ " + text : text, "src-" + SourceKinds.of (p),
-                 installed ? _("Installed from here") : null };
+        return { installed ? "✓ " + text : text, "src-" + SourceKinds.of (p), badge_tip (p) };
     }
 
     /* Reports on stderr if more than half a second passed since t0 (get_monotonic_time). */

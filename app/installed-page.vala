@@ -28,7 +28,7 @@ namespace SolusSM.App {
 
         public InstalledPage (PageHost host) {
             base (host, _("Search installed software"), 150);
-            filter.add_kind (SourceKinds.SOLUS, _("Solus repository"));
+            filter.add_kind (SourceKinds.SOLUS, Util.repository_title (host.registry));
             filter.add_kind (SourceKinds.THIRD, _("Third Party"));
             filter.add_kind (SourceKinds.LOCAL, _("Local packages"));
 #if HAVE_FLATPAK || MOCK_BACKENDS
@@ -144,7 +144,7 @@ namespace SolusSM.App {
             Util.BadgeSpec[] specs = {};
             var kind = SourceKinds.of (p);
             if (kind == SourceKinds.LOCAL) specs += Util.BadgeSpec () { text = _("local"), css = "src-local", tip = null };
-            else specs += Util.BadgeSpec () { text = Format.origin_label (p), css = "src-" + (kind == SourceKinds.RUNTIMES ? "flatpak" : kind), tip = null };
+            else specs += Util.BadgeSpec () { text = Format.origin_label (p), css = "src-" + (kind == SourceKinds.RUNTIMES ? "flatpak" : kind), tip = p.origin_detail };
             if (p.is_obsolete) specs += Util.BadgeSpec () { text = _("obsolete"), css = "problem", tip = _("Solus has retired this package.") };
             if (p.is_stale) specs += Util.BadgeSpec () { text = _("stale"), css = "problem",
                                                           tip = _("Not from any source and no new release for over a year.") };

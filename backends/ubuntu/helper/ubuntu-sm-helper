@@ -1,0 +1,366 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""
+ubuntu-sm-helper: the root half of the ubuntu backend.
+
+Started by the app through pkexec, so polkit asks the user first and shows this exact
+path. It never opens a window: no display, no Wayland socket, no X authority. That is
+why nothing of the user's session is passed on, and pkexec doesn't (it hands the program
+a minimal environment; see "The environment" below).
+
+The request is one JSON object on stdin, nothing on the command line:
+
+  {"install": ["gimp"], "upgrade": [], "remove": [],
+   "expect":  {"install": ["gimp", "libgimp2.0t64"], "upgrade": [], "remove": []}}
+  {"maintenance": ["update"]}
+
+"expect" is the resolved change set of the plan the user approved. The helper resolves
+again as root, and if the result is not the same set it stops before changing anything
+("plan_changed"), so what is done is what was confirmed even if the package lists moved
+in between.
+
+Events go to stdout, one JSON object per line (everything else, dpkg's own output
+included, goes to stderr):
+
+  {"ev": "env",      "names": [...]}                   variables the helper runs with
+  {"ev": "phase",    "op": "update|download|remove|install"}
+  {"ev": "progress", "fraction": 0.4}                  -1 if unknown
+  {"ev": "item",     "name": "..."}
+  {"ev": "label",    "msg": "..."}
+  {"ev": "count",    "done": 3, "total": 12}
+  {"ev": "warning",  "msg": "..."}
+  {"ev": "plan",     "install": [...], "upgrade": [...], "remove": [...]}   (--pretend)
+  {"ev": "done",     "reboot_required": false}
+  {"ev": "error",    "kind": "locked|plan_changed|conflict|network|untrusted|not_root|bad_request|failed", "msg": "..."}
+
+Exit status: 0 done, 1 error (reported as an event), 2 unusable request, 3 not root.
+
+The environment: pkexec starts the program with PATH, HOME, LANG, LOGNAME, USER and
+PKEXEC_UID only; DISPLAY, XAUTHORITY, WAYLAND_DISPLAY and XDG_RUNTIME_DIR are not kept,
+and the annotation that would keep the first two is discouraged by polkit. The helper
+does not rely on that: it replaces its environment with a fixed list below before
+anything else runs, and makes dpkg non-interactive so no maintainer script needs a
+terminal or a screen.
+
+--pretend resolves and reports without changing anything and doesn't need root.
+"""
+import json
+import os
+import re
+import signal
+import sys
+import time
+
+# ---- the event channel: stdout is for events only ------------------------------------
+EVENTS = os.fdopen(os.dup(1), "w", buffering=1)
+os.dup2(2, 1)
+
+
+def emit(**kv):
+    EVENTS.write(json.dumps(kv) + "\n")
+    EVENTS.flush()
+
+
+# ---- environment -----------------------------------------------------------------------
+PRETEND = "--pretend" in sys.argv[1:]
+_TEST_HOOKS = {}
+if os.geteuid() != 0:
+    # Only a process that isn't root can be pointed at other files (tests).
+    _TEST_HOOKS = {k: v for k, v in os.environ.items() if k.startswith("SM_APT_")}
+
+_LOCALE = re.compile(r"^[A-Za-z0-9_.@-]{1,40}$")
+_keep = {k: os.environ[k] for k in ("LANG", "LANGUAGE") if k in os.environ and _LOCALE.match(os.environ[k])}
+os.environ.clear()
+os.environ.update({
+    "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+    "HOME": "/root",
+    "LANG": "C.UTF-8",
+    "TERM": "dumb",
+    # No dialogs, no pager, nothing that waits for a person at a terminal.
+    "DEBIAN_FRONTEND": "noninteractive",
+    "DEBIAN_PRIORITY": "critical",
+    "APT_LISTCHANGES_FRONTEND": "none",
+    "NEEDRESTART_SUSPEND": "1",
+    "UCF_FORCE_CONFFOLD": "1",
+})
+os.environ.update(_keep)
+os.environ.update(_TEST_HOOKS)
+emit(ev="env", names=sorted(os.environ))
+
+import apt                      # noqa: E402  (after the environment is set)
+import apt.progress.base as progress   # noqa: E402
+import apt_pkg                  # noqa: E402
+
+if "SM_APT_CONFIG" in _TEST_HOOKS:
+    apt_pkg.init_config()
+    apt_pkg.read_config_file(apt_pkg.config, _TEST_HOOKS["SM_APT_CONFIG"])
+if _TEST_HOOKS:
+    for _env, _key in (("SM_APT_SOURCEPARTS", "Dir::Etc::sourceparts"), ("SM_APT_SOURCELIST", "Dir::Etc::sourcelist"),
+                       ("SM_APT_LISTS", "Dir::State::lists"), ("SM_APT_CACHE", "Dir::Cache"),
+                       ("SM_APT_STATUS", "Dir::State::status")):
+        if _env in _TEST_HOOKS:
+            apt_pkg.config.set(_key, _TEST_HOOKS[_env])
+
+# A modified configuration file of the administrator is kept, the package's new one is
+# written next to it. The alternative is a question nobody can answer here.
+apt_pkg.config.set("Dpkg::Options::", "--force-confdef")
+apt_pkg.config.set("Dpkg::Options::", "--force-confold")
+
+# Debian policy: lower case letters, digits and + - . ; starts with a letter or digit;
+# at least two characters; an architecture may follow a colon.
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]+(:[a-z0-9-]+)?$")
+MAX_NAMES = 2000
+MAX_REQUEST = 1 << 20
+KEYS = {"install", "upgrade", "remove", "expect", "maintenance"}
+
+
+class Fail(Exception):
+    def __init__(self, kind, msg, code=1):
+        super().__init__(msg)
+        self.kind, self.msg, self.code = kind, msg, code
+
+
+LOCK_TEXT = ("Could not get lock", "Unable to acquire the dpkg", "is another process using it")
+
+
+def fail_from(exc, kind="failed"):
+    """python-apt reports a held lock as a plain error whose text says so."""
+    msg = str(exc)
+    if any(t in msg for t in LOCK_TEXT):
+        return Fail("locked", "another package manager is running: %s" % msg)
+    return Fail(kind, msg)
+
+
+def names(req, key):
+    v = req.get(key, [])
+    if not isinstance(v, list) or len(v) > MAX_NAMES:
+        raise Fail("bad_request", "'%s' must be a list of at most %d names" % (key, MAX_NAMES), 2)
+    for n in v:
+        if not isinstance(n, str) or not NAME_RE.match(n):
+            raise Fail("bad_request", "not a package name: %r" % (n,), 2)
+    return v
+
+
+def read_request():
+    raw = sys.stdin.read(MAX_REQUEST + 1)
+    if len(raw) > MAX_REQUEST:
+        raise Fail("bad_request", "request too large", 2)
+    try:
+        req = json.loads(raw)
+    except ValueError as e:
+        raise Fail("bad_request", "request is not JSON: %s" % e, 2)
+    if not isinstance(req, dict) or set(req) - KEYS:
+        raise Fail("bad_request", "unknown keys in request: %s" % sorted(set(req) - KEYS if isinstance(req, dict) else ["?"]), 2)
+    maint = req.get("maintenance", [])
+    if maint:
+        if maint != ["update"] or any(k in req for k in ("install", "upgrade", "remove", "expect")):
+            raise Fail("bad_request", "maintenance takes only [\"update\"] and nothing else", 2)
+        return req
+    for k in ("install", "upgrade", "remove"):
+        names(req, k)
+    exp = req.get("expect")
+    if not isinstance(exp, dict) or set(exp) - {"install", "upgrade", "remove"}:
+        raise Fail("bad_request", "'expect' (the approved plan) is required", 2)
+    for k in ("install", "upgrade", "remove"):
+        names(exp, k)
+    if not any(req.get(k) for k in ("install", "upgrade", "remove")):
+        raise Fail("bad_request", "nothing to do", 2)
+    return req
+
+
+# ---- progress ------------------------------------------------------------------------------
+class Cancelled(Exception):
+    pass
+
+
+_cancel = False
+_installing = False
+
+
+def _on_term(signum, frame):
+    """Cancels a download. Once dpkg runs, a half-finished install is worse than waiting."""
+    global _cancel
+    if not _installing:
+        _cancel = True
+
+
+class Fetch(progress.AcquireProgress):
+    def __init__(self, update=False):
+        super().__init__()
+        self._last = 0.0
+        self.completed = 0
+        self.update = update
+        self._announced = False
+
+    def start(self):
+        super().start()
+        self._announced = False
+
+    def _announce(self):
+        if not self._announced:
+            self._announced = True
+            emit(ev="phase", op="update" if self.update else "download")
+            emit(ev="progress", fraction=0.0)
+
+    def fetch(self, item):
+        emit(ev="item", name=item.shortdesc or item.description)
+
+    def done(self, item):
+        self.completed += 1
+
+    def fail(self, item):
+        emit(ev="warning", msg="%s: %s" % (item.description, item.error_text or "failed"))
+
+    def pulse(self, owner):
+        super().pulse(owner)
+        if self.total_items or self.total_bytes:
+            self._announce()
+        now = time.monotonic()
+        if now - self._last >= 0.1:
+            self._last = now
+            total = self.total_bytes
+            emit(ev="progress", fraction=(self.current_bytes / total) if total else -1)
+            emit(ev="count", done=self.current_items, total=self.total_items)
+        return not _cancel
+
+    def stop(self):
+        super().stop()
+        if self._announced:
+            emit(ev="progress", fraction=1.0)
+
+
+class Install(progress.InstallProgress):
+    def __init__(self, first_op):
+        super().__init__()
+        self.op = None
+        self.first_op = first_op
+
+    def _set_op(self, op):
+        if op != self.op:
+            self.op = op
+            emit(ev="phase", op=op)
+            emit(ev="progress", fraction=0.0)
+
+    def start_update(self):
+        global _installing
+        _installing = True
+        self._set_op(self.first_op)
+
+    def status_change(self, pkg, percent, status):
+        # dpkg says what it is doing; a change that removes and installs goes through both.
+        if status.startswith(("Removing", "Removed", "Purging", "Purged", "Preparing for removal", "Preparing to remove")):
+            self._set_op("remove")
+        elif status.startswith(("Preparing", "Unpacking", "Setting up", "Installing", "Installed")):
+            self._set_op("install")
+        emit(ev="progress", fraction=percent / 100.0)
+        emit(ev="label", msg=status)
+
+    def error(self, pkg, errormsg):
+        emit(ev="warning", msg="%s: %s" % (pkg, errormsg))
+
+    def finish_update(self):
+        emit(ev="progress", fraction=1.0)
+
+
+# ---- work ----------------------------------------------------------------------------------
+def resolved(cache):
+    """What apt will do. marked_upgrade is also true for a package that is new, so the
+    two are told apart by whether it is installed now."""
+    ch = cache.get_changes()
+    return {"install": sorted(p.name for p in ch if p.marked_install and not p.is_installed),
+            "upgrade": sorted(p.name for p in ch if p.is_installed and (p.marked_upgrade or p.marked_downgrade)),
+            "remove": sorted(p.name for p in ch if p.marked_delete)}
+
+
+def change_packages(req):
+    cache = apt.Cache()
+    try:
+        with cache.actiongroup():
+            for n in req.get("install", []):
+                if n not in cache:
+                    raise Fail("conflict", "no such package: %s" % n)
+                cache[n].mark_install(auto_fix=True, auto_inst=True)
+            for n in req.get("upgrade", []):
+                if n not in cache or not cache[n].is_installed:
+                    raise Fail("conflict", "not installed: %s" % n)
+                cache[n].mark_upgrade()
+            for n in req.get("remove", []):
+                if n not in cache or not cache[n].is_installed:
+                    raise Fail("conflict", "not installed: %s" % n)
+                cache[n].mark_delete(auto_fix=True, purge=False)
+    except SystemError as e:
+        raise Fail("conflict", str(e))
+    if cache.broken_count:
+        raise Fail("conflict", "the requested change would leave broken dependencies")
+
+    now = resolved(cache)
+    want = {k: sorted(req["expect"].get(k, [])) for k in ("install", "upgrade", "remove")}
+    if now != want:
+        diff = []
+        for k in ("install", "upgrade", "remove"):
+            extra, missing = sorted(set(now[k]) - set(want[k])), sorted(set(want[k]) - set(now[k]))
+            if extra:
+                diff.append("also %s: %s" % (k, ", ".join(extra[:10])))
+            if missing:
+                diff.append("no longer %s: %s" % (k, ", ".join(missing[:10])))
+        raise Fail("plan_changed", "the change is no longer what was confirmed (%s)" % "; ".join(diff))
+
+    if PRETEND:
+        emit(ev="plan", **now)
+        return
+
+    signal.signal(signal.SIGTERM, _on_term)
+    signal.signal(signal.SIGINT, _on_term)
+    only_removing = bool(now["remove"]) and not now["install"] and not now["upgrade"]
+    try:
+        cache.commit(Fetch(), Install("remove" if only_removing else "install"))
+    except apt.cache.LockFailedException as e:
+        raise Fail("locked", "another package manager is running: %s" % e)
+    except apt.cache.FetchCancelledException:
+        raise Fail("cancelled", "cancelled")
+    except apt.cache.UntrustedException as e:
+        raise Fail("untrusted", "a package is not signed by a trusted key, nothing was installed: %s" % e)
+    except apt.cache.FetchFailedException as e:
+        raise fail_from(e, "network")
+    except SystemError as e:
+        raise fail_from(e)
+
+
+def update_lists():
+    if PRETEND:
+        emit(ev="phase", op="update")
+        return
+    cache = apt.Cache()
+    fetch = Fetch(update=True)
+    try:
+        cache.update(fetch)
+    except apt.cache.LockFailedException as e:
+        raise Fail("locked", "another package manager is running: %s" % e)
+    except apt.cache.FetchFailedException as e:
+        # One dead repository must not hide that the others were refreshed.
+        if fetch.completed == 0:
+            raise fail_from(e, "network")
+        emit(ev="warning", msg="Some sources could not be updated: %s" % e)
+
+
+def main():
+    if not PRETEND and os.geteuid() != 0:
+        raise Fail("not_root", "must run as root (through pkexec)", 3)
+    req = read_request()
+    if req.get("maintenance"):
+        update_lists()
+    else:
+        change_packages(req)
+    emit(ev="done", reboot_required=os.path.exists("/var/run/reboot-required"))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Fail as f:
+        emit(ev="error", kind=f.kind, msg=f.msg)
+        sys.exit(f.code)
+    except Exception as e:             # nothing may escape as a traceback on the event channel
+        f = fail_from(e)
+        emit(ev="error", kind=f.kind, msg=f.msg if f.kind == "locked" else "%s: %s" % (type(e).__name__, e))
+        sys.exit(1)

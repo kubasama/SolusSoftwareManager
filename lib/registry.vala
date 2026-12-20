@@ -152,6 +152,12 @@ namespace SolusSM {
             return true;
         }
 
+        /* The first backend whose package manager is in use, null if none. */
+        public Backend? first_busy () {
+            foreach (var b in backends) if (b.is_busy ()) return b;
+            return null;
+        }
+
         public bool any_busy () {
             foreach (var b in backends) if (b.is_busy ()) return true;
             return false;

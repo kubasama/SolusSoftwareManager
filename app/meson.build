@@ -33,23 +33,23 @@ if app_enabled
     'sidebar.vala',
     'source-filter.vala',
     'gtk-compat.vapi'
-  )
+  ) + [registrars_vala]
   app_vala_args = backend_vala_args + ['--vapidir=' + meson.project_source_root() / 'backends' / 'flatpak']
   executable('solus-sm', app_sources, app_resources,
-    dependencies: [gtk, dependency('json-glib-1.0')] + backend_deps,
+    dependencies: [gtk, dependency('json-glib-1.0'), solussm_dep, dependency('gio-unix-2.0')] + backend_deps,
     vala_args: app_vala_args,
     install: true,
   )
   # Background update notifications, autostarted at login.
   notifier_sources = files('notifier.vala', 'backends.vala', 'settings.vala', 'update-model.vala',
-                          'restart-marker.vala', 'snapshot.vala') + compat_vapis
+                          'restart-marker.vala', 'snapshot.vala') + compat_vapis + [registrars_vala]
   executable('solus-sm-notifier', notifier_sources,
-    dependencies: [dependency('json-glib-1.0')] + backend_deps,
+    dependencies: [dependency('json-glib-1.0'), solussm_dep, dependency('gio-unix-2.0')] + backend_deps,
     vala_args: app_vala_args,
     install: true,
   )
   notifier_mock = executable('solus-sm-notifier-mock', notifier_sources, mock_backends,
-    dependencies: [dependency('json-glib-1.0')] + backend_deps,
+    dependencies: [dependency('json-glib-1.0'), solussm_dep, dependency('gio-unix-2.0')] + backend_deps,
     vala_args: app_vala_args + ['--define=MOCK_BACKENDS'],
   )
   fake_notifications = executable('fake-notifications', meson.project_source_root() / 'tests' / 'fake-notifications.vala',
@@ -68,7 +68,7 @@ if app_enabled
 
   # The app with fake data from tests/mocks.vala.
   mock_app = executable('solus-sm-mock', app_sources, app_resources, mock_backends,
-    dependencies: [gtk, dependency('json-glib-1.0')] + backend_deps,
+    dependencies: [gtk, dependency('json-glib-1.0'), solussm_dep, dependency('gio-unix-2.0')] + backend_deps,
     vala_args: app_vala_args + ['--define=MOCK_BACKENDS'],
   )
   # Opens every page. Fails on any GTK critical.

@@ -81,6 +81,11 @@ namespace SolusSM {
          * eopkg repos the highest-priority one wins, as in eopkg.
          */
         public string?      origin            { get; set; default = null; }
+        /*
+         * One line for the origin badge's tooltip: where exactly the version comes
+         * from ("universe, noble-updates"). null for the generic text.
+         */
+        public string?      origin_detail     { get; set; default = null; }
         /* eopkg release numbers. Updates are decided on these, not on versions. */
         public int          installed_release { get; set; default = 0; }
         public int          available_release { get; set; default = 0; }
@@ -177,7 +182,9 @@ namespace SolusSM {
         FULL_SYSTEM_ACCESS,      // package: not sandboxed (classic snap)
         KEEP_POWERED,            // device: keep the computer plugged in
         UNUSABLE_DURING_UPDATE,  // device
-        FROM_FILE                // package, file name: from a file, not from a source
+        FROM_FILE,               // package, file name: from a file, not from a source
+        THIRD_PARTY_SOURCE,      // package, source: not part of the distribution (a PPA)
+        RESTRICTED_SOURCE        // package, source: licensing restrictions or limited support
     }
 
     public class PlanWarning : Object {

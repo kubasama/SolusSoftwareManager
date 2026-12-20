@@ -29,6 +29,8 @@ namespace SolusSM.App.Backends {
 #endif
         reg.register (eopkg);
 #endif
+        // Backends that register themselves (see registrars.vala.in).
+        register_plugins (reg, root);
 #if HAVE_FLATPAK
         // With a test root, real Flatpak installations are left out unless SOLUS_SM_WITH_FLATPAK=1.
         if (root == null || Environment.get_variable ("SOLUS_SM_WITH_FLATPAK") != null)

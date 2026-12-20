@@ -7,8 +7,8 @@ namespace SolusSM.App {
         private GenericArray<AppGroup> results_found = new GenericArray<AppGroup> ();
 
         public BrowsePage (PageHost host) {
-            base (host, _("Search Solus and Flatpak"), 250);
-            filter.add_kind (SourceKinds.SOLUS, _("Solus repository"));
+            base (host, Util.search_hint (host.registry), 250);
+            filter.add_kind (SourceKinds.SOLUS, Util.repository_title (host.registry));
 #if HAVE_FLATPAK || MOCK_BACKENDS
             filter.add_kind (SourceKinds.FLATPAK, "Flatpak");
 #endif

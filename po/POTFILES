@@ -24,6 +24,8 @@ backends/eopkg/eopkg-index.vala
 backends/eopkg/eopkg-resolver.vala
 backends/eopkg/helper-client.vala
 backends/eopkg/maintenance-tasks.vala
+backends/ubuntu/helper-client.vala
+backends/ubuntu/ubuntu-backend.vala
 backends/firmware/fwupd-backend.vala
 backends/flatpak/flatpak-backend.vala
 backends/snap/snap-backend.vala

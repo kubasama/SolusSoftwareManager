@@ -81,7 +81,7 @@ namespace SolusSM.App.Format {
     /* Short name of the tool behind a maintenance task, for its badge. */
     public string provider_label (Backend b) {
         switch (b.source) {
-        case SourceKind.SYSTEM: return "eopkg";
+        case SourceKind.SYSTEM: return b.tool_name ();
         case SourceKind.FLATPAK: return "Flatpak";
         case SourceKind.SNAP: return "Snap";
         default: return b.display_name;
@@ -176,6 +176,10 @@ namespace SolusSM.App.Format {
         case WarningKind.UNUSABLE_DURING_UPDATE: return _("%s can't be used while it updates.").printf (w.arg (0));
         case WarningKind.FROM_FILE:
             return _("%s is installed from the file %s, not from a source.").printf (w.arg (0), w.arg (1));
+        case WarningKind.THIRD_PARTY_SOURCE:
+            return _("%s comes from %s, which is not part of the distribution.").printf (w.arg (0), w.arg (1));
+        case WarningKind.RESTRICTED_SOURCE:
+            return _("%s is from %s, which may have licensing restrictions or limited support.").printf (w.arg (0), w.arg (1));
         default:                                 return string.joinv (" ", w.args);
         }
     }

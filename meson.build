@@ -79,6 +79,8 @@ test('format', executable('test-format', 'tests/test-format.vala', 'app/format.v
 # Each enabled backend adds its dependency to backend_deps and a HAVE_<NAME> define.
 backend_deps = []
 backend_defines = []
+# Backends that register themselves: fully qualified function names, see app/registrars.vala.in.
+backend_registrars = []
 
 subdir('backends/eopkg')
 subdir('backends/third-party')
@@ -89,6 +91,7 @@ endif
 subdir('backends/flatpak')
 subdir('backends/snap')
 subdir('backends/firmware')
+subdir('backends/ubuntu')
 
 # ---- other modules -----------------------------------------------------------
 # subdir('backends/moss')
@@ -99,6 +102,13 @@ foreach d : backend_defines
 endforeach
 
 # ---- front ends --------------------------------------------------------------
+registrar_calls = ''
+foreach fn : backend_registrars
+  registrar_calls += '        ' + fn + ' (reg, root);\n'
+endforeach
+registrars_vala = configure_file(input: 'app/registrars.vala.in', output: 'registrars.vala',
+  configuration: configuration_data({'REGISTRAR_CALLS': registrar_calls}))
+
 subdir('app')
 subdir('po')
 
@@ -108,6 +118,7 @@ summary({
   'flatpak': flatpak_enabled,
   'snap': snap_enabled,
   'sync notes': sync_notes_enabled,
+  'ubuntu (apt)': ubuntu_enabled,
 }, section: 'Backends')
 summary({'GTK3 app': app_enabled}, section: 'Front ends')
 

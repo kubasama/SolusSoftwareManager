@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Software Manager</vendor>
+
+  <!--
+    Everything the helper does runs as root, so every run asks for an administrator's
+    password, whether it installs, removes, updates or only refreshes the package lists.
+    Nothing is remembered between runs (no auth_admin_keep) and nothing is allowed without
+    asking (no "yes" for the person at the computer).
+
+    There is no org.freedesktop.policykit.exec.allow_gui annotation on purpose: the helper
+    never opens a window, and the annotation would pass DISPLAY and XAUTHORITY to a root
+    process for nothing.
+  -->
+  <action id="org.solus-sm.ubuntu.helper">
+    <description>Install, update and remove software</description>
+    <message>Authentication is required to change installed software</message>
+    <icon_name>system-software-install</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <!-- pkexec only matches this exact path. -->
+    <annotate key="org.freedesktop.policykit.exec.path">@HELPER_PATH@</annotate>
+  </action>
+</policyconfig>

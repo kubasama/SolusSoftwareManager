@@ -32,6 +32,13 @@ namespace SolusSM.Eopkg {
         public bool installs_need_current_system () { return true; }
         public string short_name () { return OFFICIAL_REPO_NAME; }
         public bool can_be_disabled () { return false; }
+        public string repository_title () { return _("Solus repository"); }
+        public string repository_note () { return _("Apps from the Solus repository."); }
+        public string search_hint () { return _("Search Solus and Flatpak"); }
+        public string tool_name () { return "eopkg"; }
+        public string busy_message () {
+            return _("Another package manager (eopkg) is running. Changes will wait until it finishes.");
+        }
 
         public string root { get; construct; }
         /* Notes shown above the Solus updates, e.g. the weekly sync post. */

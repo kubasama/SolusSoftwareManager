@@ -598,7 +598,9 @@ namespace SolusSM.App {
             CatalogInfo? cat = null;
             switch (kind) {
             case "solus":
-                title = "Solus"; sub = _("Apps from the Solus repository.");
+                var sys = Util.system_backend (registry);
+                title = sys != null ? sys.short_name () : _("System");
+                sub = sys != null ? sys.repository_note () : "";
                 sw.active = true;
                 sw.sensitive = false;
                 sw.tooltip_text = _("Can't be switched off");

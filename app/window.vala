@@ -530,8 +530,12 @@ namespace SolusSM.App {
             yield registry.load_all ();
             registry.disconnect (partial);
             busy_bar.tooltip_text = null;
-            if (registry.any_busy ())
-                show_error (_("Another package manager (eopkg) is running. Changes will wait until it finishes."));
+            var busy = registry.first_busy ();
+            if (busy != null) {
+                var text = busy.busy_message ();
+                show_error (text != "" ? text
+                    : _("Another package manager (%s) is running. Changes will wait until it finishes.").printf (busy.tool_name ()));
+            }
             yield reload_pages ();
             Util.report_slow ("startup", t0);
             watch_background_checks ();
