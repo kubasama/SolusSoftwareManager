@@ -7,12 +7,16 @@ namespace SolusSM.App {
     public class Settings : Object {
         public bool check_on_start { get; set; default = true; }
 
-        /* Install uses the first of these that has the app. */
-        public const string[] ORDERABLE = { "solus", "local", "flatpak", "snap", "third" };
-        private string[] order = { "solus", "local", "flatpak", "snap", "third" };
+        /* Install uses the first of these that has the app: SourceOption keys, as saved. */
+        private string[] order = {};
         public signal void source_order_changed ();
 
-        public string[] source_order () { return order; }
+        /* The saved order, then the kinds it doesn't name yet by their rank. */
+        public string[] source_order () {
+            string[] r = order;
+            foreach (var o in SourceKinds.all ()) if (!has (r, o.key)) r += o.key;
+            return r;
+        }
 
         public void set_source_order (string[] o) {
             order = o;
@@ -70,23 +74,14 @@ namespace SolusSM.App {
                 foreach (var c in b.optional_catalogs ()) b.set_catalog_enabled (c.id, catalog_enabled (c.id));
         }
 
-        /* Badge color per kind of source as "#rrggbb", "" for the theme's gray. */
-        public const string[] COLOR_KINDS = { "solus", "flatpak", "snap", "third", "local" };
+        /* Badge colors chosen in Preferences, by SourceOption key, as "#rrggbb"; "" for the theme's gray. */
         private HashTable<string, string> colors = new HashTable<string, string> (str_hash, str_equal);
         public signal void colors_changed ();
 
-        public static string default_color (string kind) {
-            switch (kind) {
-            case "flatpak": return "#4a86cf";
-            case "snap":    return "#82bea0";
-            case "third":   return "#e5a50a";
-            case "local":   return "#9141ac";
-            default:        return "";
-            }
-        }
-
+        /* The chosen color, else the backend's default. */
         public string color (string kind) {
-            return colors.lookup (kind) ?? default_color (kind);
+            var o = SourceKinds.option (kind);
+            return colors.lookup (kind) ?? (o != null ? o.color : "");
         }
 
         public void set_color (string kind, string hex) {
@@ -122,22 +117,17 @@ namespace SolusSM.App {
             try {
                 string[] o = {};
                 foreach (var k in kf.get_string_list ("browse", "source-order"))
-                    if (orderable (k) && !has (o, k)) o += k;
-                foreach (var k in ORDERABLE) if (!has (o, k)) o += k;   // kinds added later
+                    if (k != "" && !has (o, k)) o += k;
                 order = o;
             } catch (Error e) {}
-            foreach (var k in COLOR_KINDS) {
-                try { colors.insert (k, kf.get_string ("colors", k)); } catch (Error e) {}
-            }
+            try {
+                foreach (var k in kf.get_keys ("colors"))
+                    try { colors.insert (k, kf.get_string ("colors", k)); } catch (Error e) {}
+            } catch (Error e) {}
             try { foreach (var c in kf.get_string_list ("browse", "catalogs")) if (c != "") catalogs.add (c); } catch (Error e) {}
             try { foreach (var c in kf.get_string_list ("sources", "disabled")) if (c != "") disabled.add (c); } catch (Error e) {}
             show_local_builds = get_bool (kf, "sources", "show-local", show_local_builds);
             notify.connect (() => save ());
-        }
-
-        private static bool orderable (string k) {
-            foreach (var x in ORDERABLE) if (x == k) return true;
-            return false;
         }
 
         private static bool has (string[] list, string s) {

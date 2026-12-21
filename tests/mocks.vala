@@ -4,6 +4,8 @@ namespace SolusSM.Mock {
     public Package pkg (string backend, SourceKind src, string id, string name,
                         PackageState state = PackageState.INSTALLED) {
         var p = new Package (new PackageRef (backend, id), src, name);
+        p.source_key = src == SourceKind.SYSTEM ? "solus" : src == SourceKind.FLATPAK ? "flatpak"
+                     : src == SourceKind.SNAP ? "snap" : "";
         p.state = state;
         p.summary = "Summary of " + name;
         if (name == "glibc" || name == "linux-current" || name == "mesalib")
@@ -32,12 +34,33 @@ namespace SolusSM.Mock {
         tp.note = "Built on this computer from the vendor's download.";
         tp.source = SourceKind.SYSTEM;
         b.extra_groups = { tp };
-        var cat = new CatalogInfo ("3rd-party", "Third Party");
-        cat.description = "Chrome, Spotify, Slack and others, built from the vendor's download.";
-        cat.warning = "Deprecated by Solus. Use the Flatpak or Solus package instead where available.";
-        cat.description = "Browse and install additional apps (Chrome, Spotify, Slack…), built from the vendor's download.";
-        cat.help_url = "https://help.getsol.us/docs/user/software/third-party/";
-        b.catalogs = { cat };
+        b.catalogs = { new CatalogInfo ("3rd-party", "Third Party") };
+        // As eopkg and the Third Party recipes describe themselves.
+        var repo = new SourceOption ("solus", "Solus");
+        repo.summary = "Apps from the Solus repository.";
+        repo.filter_label = "Solus repository";
+        repo.switch_kind = SourceSwitch.FIXED;
+        repo.rank = 0;
+        var local = new SourceOption ("local", "Local");
+        local.summary = "Apps installed locally.";
+        local.installed_label = "Local packages";
+        local.in_browse = false;
+        local.badge_label = "local";
+        local.switch_kind = SourceSwitch.LOCAL_BUILDS;
+        local.rank = 10;
+        local.color = "#9141ac";
+        var third = new SourceOption ("third", "Third Party");
+        third.summary = "Additional apps from vendors' downloads.";
+        third.badge_label = "third party";
+        third.switch_kind = SourceSwitch.CATALOG;
+        third.catalog_id = "3rd-party";
+        third.rank = 40;
+        third.color = "#e5a50a";
+        third.warning = "Deprecated by Solus. Use the Flatpak or Solus package instead where available.";
+        third.warning_label = "Deprecated";
+        third.help_url = "https://help.getsol.us/docs/user/software/third-party/";
+        third.help_label = "More in the Solus Help Center";
+        b.options = { repo, local, third };
         return b;
     }
 
@@ -45,12 +68,29 @@ namespace SolusSM.Mock {
         var b = new MockBackend ("mock-flatpak", SourceKind.FLATPAK);
         b.title = "Flatpak";
         b.note = "Runtimes are updated along with their apps.";
+        var apps = new SourceOption ("flatpak", "Flatpak");
+        apps.summary = "Apps from Flathub and other Flatpak remotes.";
+        apps.installed_label = "Flatpak apps";
+        apps.rank = 20;
+        apps.color = "#4a86cf";
+        var runtimes = new SourceOption ("runtimes", "Flatpak runtimes");
+        runtimes.in_browse = false;
+        runtimes.in_preferences = false;
+        runtimes.rank = 21;
+        runtimes.color_of = "flatpak";
+        b.options = { apps, runtimes };
         return b;
     }
 
     public MockBackend snap_backend () {
         var b = new MockBackend ("mock-snap", SourceKind.SNAP);
         b.title = "Snap";
+        var o = new SourceOption ("snap", "Snap");
+        o.summary = "Apps from the Snap Store.";
+        o.badge_label = "snap";
+        o.rank = 30;
+        o.color = "#82bea0";
+        b.options = { o };
         return b;
     }
 
@@ -66,6 +106,7 @@ namespace SolusSM.Mock {
     public Package third_party_update (string name) {
         var p = solus_update (name, 0);
         p.origin = "3rd-party";
+        p.source_key = "third";
         p.size_unknown = true;
         p.update_group = "3rd-party";
         return p;
@@ -95,6 +136,7 @@ namespace SolusSM.Mock {
         var name = key.split ("/")[0];
         var p = pkg ("mock-flatpak", SourceKind.FLATPAK, "system:runtime/" + key, name, state);
         p.is_runtime = true;
+        p.source_key = "runtimes";
         p.appstream_id = name;
         p.origin = "flathub (system)";
         return p;
@@ -108,7 +150,8 @@ namespace SolusSM.Mock {
         return p;
     }
 
-    public class MockBackend : Object, Backend, MaintenanceProvider, HistoryProvider, SourceProvider, FileProvider {
+    public class MockBackend : Object, Backend, MaintenanceProvider, HistoryProvider, SourceProvider, FileProvider,
+                               UpdateNotesHost {
         private string _id;
         private SourceKind _source;
         public string     id           { get { return _id; } }
@@ -162,6 +205,11 @@ namespace SolusSM.Mock {
         public HashTable<string, Package> leaves_unneeded = new HashTable<string, Package> (str_hash, str_equal);
 
         public CatalogInfo[] optional_catalogs () { return catalogs; }
+        /* Its kinds of source, null for the default one. */
+        public SourceOption[]? options = null;
+        public SourceOption[] source_options () {
+            return options ?? new SourceOption[] { new SourceOption (id, short_name ()) };
+        }
         public void set_catalog_enabled (string id, bool on) { catalog_on = on; }
 
         public MockBackend (string id, SourceKind source) {
@@ -171,10 +219,18 @@ namespace SolusSM.Mock {
         }
 
         public bool updates_all_or_nothing () { return together; }
-        public UpdateNotesProvider? notes_provider = null;
+        public UpdateNotesProvider? notes_provider { get; set; default = null; }
         public UpdateNotesProvider? update_notes () { return notes_provider; }
         public bool installs_need_current_system () { return needs_current_system; }
         public string short_name () { return title ?? display_name; }
+        // The demo system backend stands in for eopkg on Solus.
+        public AboutLine[] about_lines () {
+            return source == SourceKind.SYSTEM ? new AboutLine[] { new AboutLine ("Not affiliated with or endorsed by the Solus team.") }
+                                               : new AboutLine[0];
+        }
+        public string search_hint () { return source == SourceKind.SYSTEM ? "Search Solus and Flatpak" : ""; }
+        public string tool_name () { return source == SourceKind.SYSTEM ? "eopkg" : short_name (); }
+        public string obsolete_note () { return source == SourceKind.SYSTEM ? "Solus has retired this package." : "Retired."; }
         public bool can_be_disabled () { return source != SourceKind.SYSTEM; }
         public bool can_remove () { return source != SourceKind.FIRMWARE; }
         public string updates_note () { return note; }
@@ -540,6 +596,7 @@ namespace SolusSM.Mock {
         foreach (var n in new string[] { "spotify", "slack-desktop" }) {
             var tp = pkg ("mock-solus", SourceKind.SYSTEM, n, n, PackageState.AVAILABLE);
             tp.origin = "3rd-party";
+            tp.source_key = "third";
             tp.size_unknown = true;
             b.catalog_pkgs.add (tp);
         }
@@ -592,6 +649,7 @@ namespace SolusSM.Mock {
     public MockBackend firmware_demo () {
         var b = new MockFirmware ();
         b.title = "Firmware";
+        b.options = {};
         b.note = "Device firmware from the LVFS. Some updates finish when the computer restarts.";
         b.step_ms = 250;
         var p = pkg ("mock-fwupd", SourceKind.FIRMWARE, "a45df35ac0e9", "System Firmware", PackageState.UPDATABLE);

@@ -5,6 +5,7 @@ flatpak_enabled = flatpak_lib.found()
 if flatpak_enabled
   libflatpak_backend = static_library('flatpak-backend',
     'flatpak-backend.vala',
+    'register.vala',
     compat_vapis,
     dependencies: [solussm_dep, flatpak_lib],
     # libflatpak has no vapi, so ours is used.
@@ -14,7 +15,7 @@ if flatpak_enabled
     dependencies: [solussm_dep, flatpak_lib],
     include_directories: include_directories('.'))
   backend_deps += flatpak_dep
-  backend_defines += 'HAVE_FLATPAK'
+  backend_registrars += 'SolusSM.Fp.register'
 endif
 
 if flatpak_enabled and find_program('ostree', required: false).found()

@@ -1,0 +1,11 @@
+{
+  "name": "Extras",
+  "packages": [
+    {
+      "name": "tunebox", "title": "Tunebox", "version": "1.8", "release": 2,
+      "summary": "Streams music, packaged by the community",
+      "homepage": "https://example.org/tunebox", "license": "Proprietary",
+      "size": 92000000, "installed-size": 310000000
+    }
+  ]
+}

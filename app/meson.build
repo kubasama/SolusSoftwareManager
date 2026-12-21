@@ -26,6 +26,7 @@ if app_enabled
     'widgets.vala',
     'details-view.vala',
     'app-group.vala',
+    'source-kinds.vala',
     'update-model.vala',
     'error-info.vala',
     'snapshot.vala',
@@ -33,16 +34,16 @@ if app_enabled
     'sidebar.vala',
     'source-filter.vala',
     'gtk-compat.vapi'
-  )
-  app_vala_args = backend_vala_args + ['--vapidir=' + meson.project_source_root() / 'backends' / 'flatpak']
+  ) + [registrars_vala]
+  app_vala_args = ['--vapidir=' + meson.project_source_root() / 'backends' / 'flatpak']
   executable('solus-sm', app_sources, app_resources,
     dependencies: [gtk, dependency('json-glib-1.0')] + backend_deps,
     vala_args: app_vala_args,
     install: true,
   )
   # Background update notifications, autostarted at login.
-  notifier_sources = files('notifier.vala', 'backends.vala', 'settings.vala', 'update-model.vala',
-                          'restart-marker.vala', 'snapshot.vala') + compat_vapis
+  notifier_sources = files('notifier.vala', 'backends.vala', 'settings.vala', 'source-kinds.vala', 'update-model.vala',
+                          'restart-marker.vala', 'snapshot.vala') + compat_vapis + [registrars_vala]
   executable('solus-sm-notifier', notifier_sources,
     dependencies: [dependency('json-glib-1.0')] + backend_deps,
     vala_args: app_vala_args,
@@ -58,7 +59,8 @@ if app_enabled
   if dbus_run_session.found()
     # Suite 'session': needs a working D-Bus session and display, which a package build doesn't have.
     test('notifier', dbus_run_session, suite: 'session', args: ['--', python.full_path(),
-      meson.project_source_root() / 'tests' / 'test-notifier.py', notifier_mock, fake_notifications])
+      meson.project_source_root() / 'tests' / 'test-notifier.py', notifier_mock, fake_notifications],
+      timeout: 120)   # about 25 s: it runs the notifier several times
   else
     test('notifier', python, suite: 'session', args: [meson.project_source_root() / 'tests' / 'test-notifier.py', notifier_mock])
   endif

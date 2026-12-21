@@ -1,0 +1,4 @@
+namespace SolusSM.ExampleNotes {
+    /* Where notes.json is installed. */
+    public const string NOTES_FILE = "@NOTES_FILE@";
+}

@@ -29,6 +29,7 @@ backends/flatpak/flatpak-backend.vala
 backends/snap/snap-backend.vala
 backends/sync-notes/sync-notes.vala
 backends/third-party/recipes.vala
+lib/backend.vala
 lib/maintenance.vala
 lib/registry.vala
 lib/sources.vala

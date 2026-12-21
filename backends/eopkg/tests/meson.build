@@ -1,3 +1,8 @@
+# Only with the eopkg backend (this folder is picked up by the top-level meson.build).
+if not get_variable('eopkg_enabled', false)
+  subdir_done()
+endif
+
 fixture_dir = meson.current_build_dir() / 'fixture'
 fixture = custom_target('eopkg-fixture', output: 'fixture.stamp', build_always_stale: true,
   command: [python, files('gen-fixture.py'), fixture_dir],

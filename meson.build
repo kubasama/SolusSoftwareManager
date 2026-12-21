@@ -1,10 +1,11 @@
-project('solus-sm', 'vala', 'c', version: '0.1.4', meson_version: '>= 0.64')
+project('solus-sm', 'vala', 'c', version: '0.2.0', meson_version: '>= 0.64')
 
 glib = dependency('glib-2.0')
 json_glib = dependency('json-glib-1.0')
 gobject = dependency('gobject-2.0')
 gio = dependency('gio-2.0')
-python = find_program('python3', required: false)
+python = find_program('python3')
+fs = import('fs')
 
 # Warnings that valac-generated C always triggers.
 add_project_arguments(
@@ -62,53 +63,60 @@ test_check = files('tests/check.vala')
 mocks = mock_backends + files('tests/check.vala')
 test('appstream', executable('test-appstream', 'tests/test-appstream.vala', test_check, dependencies: [solussm_dep]))
 test('queue', executable('test-queue', 'tests/test-queue.vala', mocks, dependencies: [solussm_dep]))
+test('registry', executable('test-registry', 'tests/test-registry.vala', mocks, dependencies: [solussm_dep]))
 # App code without GTK, compiled with the mocks for tests.
 test('update-model', executable('test-update-model', 'tests/test-update-model.vala', 'app/update-model.vala',
-     'app/app-group.vala', mocks, dependencies: [solussm_dep]))
+     'app/app-group.vala', 'app/source-kinds.vala', mocks, dependencies: [solussm_dep]))
 test('error-info', executable('test-error-info', 'tests/test-error-info.vala', 'app/error-info.vala',
      mocks, dependencies: [solussm_dep]))
-test('app-group', executable('test-app-group', 'tests/test-app-group.vala', 'app/app-group.vala',
+test('app-group', executable('test-app-group', 'tests/test-app-group.vala', 'app/app-group.vala', 'app/source-kinds.vala',
+     'app/format.vala', 'app/update-model.vala',
      mocks, dependencies: [solussm_dep]))
 test('operations', executable('test-operations', 'tests/test-operations.vala', 'app/operations.vala',
-     'app/error-info.vala', 'app/format.vala', 'app/update-model.vala', 'app/app-group.vala', mocks,
+     'app/error-info.vala', 'app/format.vala', 'app/update-model.vala', 'app/app-group.vala', 'app/source-kinds.vala', mocks,
      dependencies: [solussm_dep]))
 test('format', executable('test-format', 'tests/test-format.vala', 'app/format.vala', 'app/update-model.vala',
-     'app/app-group.vala', mocks, dependencies: [solussm_dep]))
+     'app/app-group.vala', 'app/source-kinds.vala', mocks, dependencies: [solussm_dep]))
 
 # ---- package system modules --------------------------------------------------
-# Each enabled backend adds its dependency to backend_deps and a HAVE_<NAME> define.
+# Every folder in backends/ with a meson.build is a backend (tools/list-backends.py),
+# so a new one is a folder dropped in: nothing here or in the app names it. One
+# that is built adds its dependency to backend_deps and its register function to
+# backend_registrars (a package manager) or extension_registrars (something that
+# attaches to another backend, as the Third Party recipes do to eopkg); the app
+# calls them all (app/registrars.vala.in). A backend's tests/meson.build, if any,
+# comes after all backends, so its tests can use the extensions too.
 backend_deps = []
-backend_defines = []
-
-subdir('backends/eopkg')
-subdir('backends/third-party')
-subdir('backends/sync-notes')
-if eopkg_enabled
-  subdir('backends/eopkg/tests')
-endif
-subdir('backends/flatpak')
-subdir('backends/snap')
-subdir('backends/firmware')
-
-# ---- other modules -----------------------------------------------------------
-# subdir('backends/moss')
-
-backend_vala_args = []
-foreach d : backend_defines
-  backend_vala_args += '--define=' + d
+backend_registrars = []
+extension_registrars = []
+backend_dirs = run_command(python, files('tools/list-backends.py'), meson.current_source_dir() / 'backends',
+                           check: true).stdout().strip().split('\n')
+foreach d : backend_dirs
+  subdir('backends' / d)
 endforeach
+foreach d : backend_dirs
+  if fs.is_file('backends' / d / 'tests' / 'meson.build')
+    subdir('backends' / d / 'tests')
+  endif
+endforeach
+
+calls = []
+foreach fn : backend_registrars + extension_registrars
+  calls += '        @0@ (reg, root);'.format(fn)
+endforeach
+extension_calls = []
+foreach fn : extension_registrars
+  extension_calls += '        @0@ (reg, root);'.format(fn)
+endforeach
+registrars_vala = configure_file(input: 'app/registrars.vala.in', output: 'registrars.vala',
+  configuration: {'REGISTRAR_CALLS': '\n'.join(calls), 'EXTENSION_CALLS': '\n'.join(extension_calls)})
 
 # ---- front ends --------------------------------------------------------------
 subdir('app')
 subdir('po')
 
-summary({
-  'eopkg': eopkg_enabled,
-  '3rd-party recipes': third_party_enabled,
-  'flatpak': flatpak_enabled,
-  'snap': snap_enabled,
-  'sync notes': sync_notes_enabled,
-}, section: 'Backends')
+summary({'backends': ', '.join(backend_registrars), 'extensions': ', '.join(extension_registrars)},
+        section: 'Backends')
 summary({'GTK3 app': app_enabled}, section: 'Front ends')
 
 # Validates the desktop file, if desktop-file-validate is installed.

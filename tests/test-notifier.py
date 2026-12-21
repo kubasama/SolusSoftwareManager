@@ -20,9 +20,10 @@ with tempfile.TemporaryDirectory() as cfg:
     out = subprocess.run([exe, "--check"], env=env, capture_output=True, text=True, timeout=60)
     lines = out.stdout.strip().split("\n")
     check("exit 0", out.returncode == 0, out.stderr[-500:])
-    check("three lines: key, title, text", len(lines) == 3, lines)
-    if len(lines) == 3:
-        check("key is a sha256", len(lines[0]) == 64, lines[0])
+    check("set key, title, text, then a key per update", len(lines) >= 3 + 17, lines)
+    if len(lines) >= 3:
+        check("keys are sha256, all different", all(len(k) == 64 for k in [lines[0]] + lines[3:])
+              and len(set(lines[3:])) == len(lines[3:]), lines)
         check("title counts like the Updates page", lines[1] == "17 updates available", lines[1])
         check("text per group", lines[2] == "Solus 12 · Third Party 1 · Flatpak 2 · Snap 1 · Firmware 1", lines[2])
     snap = os.path.join(cfg, "solus-sm", "updates.json")
@@ -36,7 +37,7 @@ with tempfile.TemporaryDirectory() as cfg:
     with open(os.path.join(cfg, "solus-sm", "settings.ini"), "w") as f:
         f.write("[updates]\nnotify=false\n")
     quiet = subprocess.run([exe, "--check"], env=env, capture_output=True, text=True, timeout=60)
-    check("notifications off: still checks", quiet.returncode == 0 and quiet.stdout.count("\n") == 3, quiet.stdout)
+    check("notifications off: still checks", quiet.returncode == 0 and quiet.stdout.strip().split("\n") == lines, quiet.stdout)
     with open(os.path.join(cfg, "solus-sm", "settings.ini"), "w") as f:
         f.write("[updates]\nbackground=false\n")
     off = subprocess.run([exe, "--check"], env=env, capture_output=True, text=True, timeout=60)
@@ -69,6 +70,19 @@ if server and os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
                   "Solus 12 · Third Party 1 · Flatpak 2 · Snap 1 · Firmware 1|org.solus_sm.SoftwareManager", shown)
             check("click opens Software on the Updates page",
                   os.path.exists(opened) and open(opened).read().strip() == "--updates")
+
+            def run_with(keys):
+                """Runs a check as if only these updates had been notified about. Returns the notifications so far."""
+                with open(seen, "w") as f:
+                    f.write("\n".join(keys) + "\n")
+                subprocess.run([exe, "--once"], env=env, capture_output=True, text=True, timeout=60)
+                return len(open(log).read().splitlines())
+
+            seen = os.path.join(tmp, "solus-sm", "notified-updates")
+            keys = open(seen).read().split()
+            check("some updates installed, nothing new: no notification", run_with(keys + ["0" * 64]) == 1)
+            check("one new update among known ones: notified", run_with(keys[1:]) == 2)
+            check("and only once", run_with(open(seen).read().split()) == 2)
         finally:
             srv.kill()
 else:

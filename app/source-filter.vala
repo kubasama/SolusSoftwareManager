@@ -40,6 +40,16 @@ namespace SolusSM.App {
             update_label ();
         }
 
+        /* Puts the kinds in this order; ones it doesn't name go last. */
+        public void arrange (string[] ids) {
+            string[] o = {};
+            foreach (var id in ids) if (kinds.contains (id)) o += id;
+            foreach (var id in order) if (!(id in o)) o += id;
+            for (int i = 0; i < o.length; i++) box.reorder_child (kinds.lookup (o[i]), i);
+            order = o;
+            update_label ();
+        }
+
         private string[] switched_off = {};
 
         /* A kind whose source is disabled is hidden from the menu and the list. */

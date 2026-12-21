@@ -1,0 +1,44 @@
+{
+  "name": "Example OS",
+  "obsoletes": ["oldtool"],
+  "packages": [
+    {
+      "name": "base-files", "title": "base-files", "version": "1.0", "release": 1,
+      "summary": "The base of every Example OS installation",
+      "size": 120000, "installed-size": 480000, "essential": true, "license": "MIT"
+    },
+    {
+      "name": "hello", "title": "Hello", "version": "2.12", "release": 4,
+      "summary": "Greets the world", "description": "Hello prints a friendly greeting. It is the smallest app in Example OS.",
+      "homepage": "https://example.org/hello", "license": "GPL-3.0-or-later",
+      "size": 250000, "installed-size": 900000, "depends": ["hello-data"],
+      "changelog": [
+        { "version": "2.12", "release": "4", "date": "2026-12-01", "text": "Fixes a typo in the greeting." },
+        { "version": "2.12", "release": "3", "date": "2026-10-14", "text": "Update to 2.12." }
+      ]
+    },
+    {
+      "name": "hello-data", "title": "hello-data", "version": "2.12", "release": 2,
+      "summary": "Greetings in many languages", "size": 1200000, "installed-size": 5400000, "license": "GPL-3.0-or-later"
+    },
+    {
+      "name": "pixel-paint", "title": "Pixel Paint", "version": "3.1", "release": 7,
+      "summary": "Paints pixel art", "description": "A small painting app with layers and an indexed palette.",
+      "homepage": "https://example.org/pixel-paint", "license": "MIT",
+      "size": 8400000, "installed-size": 31000000, "depends": ["libpixel"], "security": true
+    },
+    {
+      "name": "libpixel", "title": "libpixel", "version": "1.4", "release": 3,
+      "summary": "Image library of Pixel Paint", "size": 640000, "installed-size": 2100000, "license": "MIT"
+    },
+    {
+      "name": "example-kernel", "title": "example-kernel", "version": "6.18.2", "release": 31,
+      "summary": "The Example OS kernel", "size": 98000000, "installed-size": 410000000, "reboot": true,
+      "essential": true, "license": "GPL-2.0-only"
+    },
+    {
+      "name": "oldtool", "title": "oldtool", "version": "0.9", "release": 1,
+      "summary": "Retired in favor of Pixel Paint", "size": 50000, "installed-size": 150000, "license": "MIT"
+    }
+  ]
+}

@@ -18,6 +18,10 @@ public class FakeNotifications : Object {
         return id;
     }
 
+    public void close_notification (uint32 id) throws Error {
+        notification_closed (id, 3);
+    }
+
     public void get_server_information (out string name, out string vendor, out string version, out string spec) throws Error {
         name = "fake"; vendor = "test"; version = "1"; spec = "1.2";
     }

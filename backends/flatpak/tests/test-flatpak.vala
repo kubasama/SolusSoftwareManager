@@ -133,9 +133,39 @@ async void run () {
         check (origin_remote, "the app's repository was added as a remote, for updates");
         var again = yield be.open_file (File.new_for_path (Path.build_filename (home, "hello.flatpak")));
         check (again.state == PackageState.INSTALLED, "opening it again shows it installed");
+
+        // Two rebuilds of the same version, one after the other: each is an update of its own.
+        string[] builds = {};
+        for (int i = 1; i <= 2; i++) {
+            rebuild (home, i);
+            yield be.refresh (sink);
+            var ups = yield be.list_updates ();
+            check (ups.length == 1 && ups[0].appstream_id == "org.test.Hello", "rebuild %d is an update".printf (i));
+            if (ups.length != 1) return;
+            var up = ups[0];
+            check (up.available_build != null && !(up.available_build in builds), "rebuild %d has its own build id".printf (i));
+            check (up.available_version != up.installed_version,
+                   "rebuild %d: %s -> %s".printf (i, up.installed_version, up.available_version));
+            builds += up.available_build ?? "";
+            yield be.execute (yield be.plan ({ new PackageAction (ActionKind.UPGRADE, up.pkg_ref) }), sink);
+            yield be.load ();
+            check ((yield be.list_updates ()).length == 0, "rebuild %d installed".printf (i));
+        }
     } catch (Error e) {
         check (false, "threw: " + e.message);
     }
+}
+
+/* Publishes org.test.Hello again with other contents and the same version. */
+void rebuild (string home, int n) throws Error {
+    int status;
+    string err;
+    var app = Shell.quote (Path.build_filename (home, "bundle-src", "app"));
+    var repo = Shell.quote (Path.build_filename (home, "hello-repo"));
+    Process.spawn_sync (null, { "sh", "-c", "echo %d > %s/files/build && flatpak build-export %s %s stable && flatpak build-update-repo %s"
+                                            .printf (n, app, repo, app, repo) },
+                        null, SpawnFlags.SEARCH_PATH | SpawnFlags.STDOUT_TO_DEV_NULL, null, null, out err, out status);
+    if (status != 0) throw new BackendError.FAILED ("rebuild: " + err);
 }
 
 class NullSink : Object, ProgressSink {

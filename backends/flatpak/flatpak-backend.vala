@@ -23,6 +23,8 @@ namespace SolusSM.Fp {
         /* Download size of the update from the cached remote summary, if known. */
         public uint64 update_size = 0;
         public bool update_size_known = false;
+        /* The commit the remote offers. InstalledRef.get_latest_commit () is only the last one pulled. */
+        public string? update_commit = null;
         /* Lowercase id, name and summary, made once for searching. */
         public string search_text = "";
         /* Opened from a file instead of found in a remote: a bundle or a .flatpakref. */
@@ -37,6 +39,24 @@ namespace SolusSM.Fp {
         public string     display_name { get { return "Flatpak"; } }
         public string updates_note () { return _("Runtimes are updated along with their apps."); }
         public SourceKind source       { get { return SourceKind.FLATPAK; } }
+
+        /* Package.source_key of apps and of runtimes. */
+        public const string KEY_APPS = "flatpak";
+        public const string KEY_RUNTIMES = "runtimes";
+
+        public SourceOption[] source_options () {
+            var apps = new SourceOption (KEY_APPS, display_name);
+            apps.summary = _("Apps from Flathub and other Flatpak remotes.");
+            apps.installed_label = _("Flatpak apps");
+            apps.rank = 20;
+            apps.color = "#4a86cf";
+            var runtimes = new SourceOption (KEY_RUNTIMES, _("Flatpak runtimes"));
+            runtimes.in_browse = false;
+            runtimes.in_preferences = false;
+            runtimes.rank = 21;
+            runtimes.color_of = KEY_APPS;
+            return { apps, runtimes };
+        }
         public bool       exclusive    { get { return true; } }
 
         private GenericArray<Flatpak.Installation> installs = new GenericArray<Flatpak.Installation> ();
@@ -180,7 +200,12 @@ namespace SolusSM.Fp {
                         if (e == null) continue;
                         e.has_update = true;
                         // So the Updates page shows the size before anything is planned.
-                        e.update_size_known = remote_download_size (e, c, out e.update_size);
+                        var next = offered (e, Flatpak.QueryFlags.ONLY_CACHED, c)
+                                   ?? offered (e, Flatpak.QueryFlags.NONE, c);   // local remotes have no cached summary
+                        if (next == null) continue;
+                        e.update_commit = next.get_commit ();
+                        e.update_size = next.get_download_size ();
+                        e.update_size_known = e.update_size > 0;
                     }
                 } catch (Error e) {
                     warning ("flatpak: checking updates (%s): %s", iname, e.message);
@@ -256,6 +281,7 @@ namespace SolusSM.Fp {
                 }
                 pkg.state = e.has_update ? PackageState.UPDATABLE : PackageState.INSTALLED;
                 if (e.has_update) {
+                    pkg.available_build = e.update_commit;
                     var newer = e.info != null ? e.info.version : null;
                     if (newer != null && newer != pkg.installed_version) {
                         pkg.available_version = newer;
@@ -263,7 +289,7 @@ namespace SolusSM.Fp {
                         // Runtimes keep their version for the whole branch, so show the
                         // commit too: "51 · 3f2a9c1d4e5f → 51 · 8d0e4b27a1c3".
                         var have = ir.get_commit ();
-                        var next = ir.get_latest_commit ();
+                        var next = e.update_commit ?? ir.get_latest_commit ();
                         string v = pkg.installed_version ?? "";
                         if (have != null && next != null && have != next) {
                             pkg.installed_version = "%s · %s".printf (v, have.substring (0, int.min (12, have.length)));
@@ -278,6 +304,7 @@ namespace SolusSM.Fp {
                 pkg.available_version = e.info != null ? e.info.version : null;
             }
             pkg.is_runtime = e.kind == Flatpak.RefKind.RUNTIME;
+            pkg.source_key = pkg.is_runtime ? KEY_RUNTIMES : KEY_APPS;
             pkg.runtime = e.runtime;
             if (e.has_update && e.update_size_known) {
                 pkg.download_size = e.update_size;
@@ -447,18 +474,16 @@ namespace SolusSM.Fp {
             return d;
         }
 
-        private static bool remote_download_size (Entry e, Cancellable? c, out uint64 size) {
-            size = 0;
+        /* What the remote offers for this ref, from the cached summary or (NONE) the remote itself. null if unknown. */
+        private static Flatpak.RemoteRef? offered (Entry e, Flatpak.QueryFlags flags, Cancellable? c) {
             try {
                 var r = Flatpak.Ref.parse (e.ref_str);
                 string? remote = e.installed != null ? e.installed.get_origin () : e.remote;
-                if (remote == null) return false;
-                var rr = e.inst.fetch_remote_ref_sync_full (remote, r.get_kind (), r.get_name (), r.get_arch (),
-                                                            r.get_branch (), Flatpak.QueryFlags.ONLY_CACHED, c);
-                size = rr.get_download_size ();
-                return size > 0;
+                if (remote == null) return null;
+                return e.inst.fetch_remote_ref_sync_full (remote, r.get_kind (), r.get_name (), r.get_arch (),
+                                                          r.get_branch (), flags, c);
             } catch (Error err) {
-                return false;
+                return null;
             }
         }
 
@@ -543,8 +568,9 @@ namespace SolusSM.Fp {
                 if (lookups.length > 0) {
                     yield Async.exec (() => {
                         foreach (var e in lookups) {
-                            uint64 size;
-                            if (remote_download_size (e, c, out size)) dl += size; else known = false;
+                            var next = offered (e, Flatpak.QueryFlags.ONLY_CACHED, c);
+                            uint64 size = next != null ? next.get_download_size () : 0;
+                            if (size > 0) dl += size; else known = false;
                         }
                     }, c);
                 }

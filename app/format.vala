@@ -42,16 +42,13 @@ namespace SolusSM.App.Format {
         }
     }
 
-    /* Short origin label for badges. */
+    /* Short origin label for badges: its kind's label, else where it comes from without the installation. */
     public string origin_label (Package p) {
-        if (p.source == SourceKind.FLATPAK) {
-            var o = p.origin ?? "flatpak";
-            var i = o.index_of (" (");
-            return i > 0 ? o.substring (0, i) : o;
-        }
-        if (p.source == SourceKind.SNAP) return "snap";
-        if (p.origin == ORIGIN_THIRD_PARTY) return _("third party");
-        return p.origin ?? "";
+        var kind = SourceKinds.option (SourceKinds.of (p));
+        if (kind != null && kind.badge_label != "") return kind.badge_label;
+        string name, scope;
+        Scope.parse_source (p.origin ?? "", out name, out scope);
+        return name;
     }
 
     /* A day, "Dec 12, 2026", from a Unix time. */
@@ -80,12 +77,7 @@ namespace SolusSM.App.Format {
 
     /* Short name of the tool behind a maintenance task, for its badge. */
     public string provider_label (Backend b) {
-        switch (b.source) {
-        case SourceKind.SYSTEM: return "eopkg";
-        case SourceKind.FLATPAK: return "Flatpak";
-        case SourceKind.SNAP: return "Snap";
-        default: return b.display_name;
-        }
+        return b.tool_name ();
     }
 
     /* "org.kde.Platform 6.9" for a Flatpak runtime. */
@@ -176,6 +168,10 @@ namespace SolusSM.App.Format {
         case WarningKind.UNUSABLE_DURING_UPDATE: return _("%s can't be used while it updates.").printf (w.arg (0));
         case WarningKind.FROM_FILE:
             return _("%s is installed from the file %s, not from a source.").printf (w.arg (0), w.arg (1));
+        case WarningKind.THIRD_PARTY_SOURCE:
+            return _("%s comes from %s, which is not part of the distribution.").printf (w.arg (0), w.arg (1));
+        case WarningKind.RESTRICTED_SOURCE:
+            return _("%s is from %s, which may have licensing restrictions or limited support.").printf (w.arg (0), w.arg (1));
         default:                                 return string.joinv (" ", w.args);
         }
     }

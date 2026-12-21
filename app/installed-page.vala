@@ -28,16 +28,10 @@ namespace SolusSM.App {
 
         public InstalledPage (PageHost host) {
             base (host, _("Search installed software"), 150);
-            filter.add_kind (SourceKinds.SOLUS, _("Solus repository"));
-            filter.add_kind (SourceKinds.THIRD, _("Third Party"));
-            filter.add_kind (SourceKinds.LOCAL, _("Local packages"));
-#if HAVE_FLATPAK || MOCK_BACKENDS
-            filter.add_kind (SourceKinds.FLATPAK, _("Flatpak apps"));
-            filter.add_kind (SourceKinds.RUNTIMES, _("Flatpak runtimes"));
-#endif
-#if HAVE_SNAP || MOCK_BACKENDS
-            filter.add_kind (SourceKinds.SNAP, "Snap");
-#endif
+            // In the order of Preferences → Sources. Kinds no backend offers are hidden (MainWindow.offer_sources).
+            foreach (var k in SourceKinds.all ())
+                if (k.in_installed) filter.add_kind (k.key, k.installed_filter_label ());
+            Util.follow_source_order (filter, host.settings);
             filter.add_toggle ("attention", _("Needs attention"));
             // The arrow button reverses the order.
             sort = new Gtk.ComboBoxText ();
@@ -123,10 +117,12 @@ namespace SolusSM.App {
     /* A package in the Installed list. Its widgets are made once and filled in by bind (), so the list can reuse it. */
     public class InstalledRow : PackageRow {
         public Package package { get; private set; }
+        private unowned PageHost host;
 
         /* date_kind "updated" or "installed" shows that date instead of the size. */
         public InstalledRow (Package p, PageHost host, RowColumns cols, string? date_kind = null) {
             base (cols);
+            this.host = host;
             button.image = new Gtk.Image.from_icon_name ("user-trash-symbolic", Gtk.IconSize.BUTTON);
             button.get_style_context ().add_class ("flat");
             button.clicked.connect (() => host.apply.begin ({ new PackageAction (ActionKind.REMOVE, package.pkg_ref) }, Operation.REMOVE));
@@ -136,16 +132,18 @@ namespace SolusSM.App {
         public void bind (Package p, string? date_kind) {
             bool reused = package != null;
             package = p;
-            Util.set_package_icon (icon, p, 32);
+            Util.set_package_icon (icon, p, Util.LIST_ICON_SIZE);
             title.label = p.name;
             sum.label = p.summary;
 
             // Source badge, then problems.
             Util.BadgeSpec[] specs = {};
-            var kind = SourceKinds.of (p);
-            if (kind == SourceKinds.LOCAL) specs += Util.BadgeSpec () { text = _("local"), css = "src-local", tip = null };
-            else specs += Util.BadgeSpec () { text = Format.origin_label (p), css = "src-" + (kind == SourceKinds.RUNTIMES ? "flatpak" : kind), tip = null };
-            if (p.is_obsolete) specs += Util.BadgeSpec () { text = _("obsolete"), css = "problem", tip = _("Solus has retired this package.") };
+            specs += Util.BadgeSpec () { text = Format.origin_label (p), css = "src-" + SourceKinds.of (p), tip = p.origin_detail };
+            if (p.is_obsolete) {
+                var b = host.registry.get_backend (p.pkg_ref.backend_id);
+                specs += Util.BadgeSpec () { text = _("obsolete"), css = "problem",
+                                             tip = b != null ? b.obsolete_note () : null };
+            }
             if (p.is_stale) specs += Util.BadgeSpec () { text = _("stale"), css = "problem",
                                                           tip = _("Not from any source and no new release for over a year.") };
             if (p.missing_deps.length > 0) specs += Util.BadgeSpec () { text = _("broken"), css = "problem",

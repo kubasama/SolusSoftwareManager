@@ -55,16 +55,26 @@ int main () {
     var tg = AppGroup.group (two, { "flatpak", "solus", "snap", "third" });
     check (tg.length == 2, "one backend's own duplicates are left to that backend (Flatpak search dedupes them)");
 
-    check (SourceKinds.of (gimp_s) == SourceKinds.SOLUS, "solus kind");
-    check (SourceKinds.of (gimp_f) == SourceKinds.FLATPAK, "flatpak kind");
-    check (SourceKinds.of (flatpak_runtime ("org.kde.Platform/x86_64/6.9")) == SourceKinds.RUNTIMES, "runtime kind");
-    var local = solus ("my-tool", null, PackageState.INSTALLED);
-    local.is_local = true;
-    check (SourceKinds.of (local) == SourceKinds.LOCAL, "local kind");
-    var third = solus ("google-chrome-stable", null, PackageState.INSTALLED);
-    third.origin = "3rd-party";
-    check (SourceKinds.of (third) == SourceKinds.THIRD, "3rd-party kind");
-    check (SourceKinds.of (snap_pkg ("spotify", "Spotify")) == SourceKinds.SNAP, "snap kind");
+    // Kinds come from the backends' source options.
+    var reg = new BackendRegistry ();
+    reg.register (Mock.snap_backend ());
+    reg.register (Mock.solus_backend ());
+    reg.register (Mock.flatpak_backend ());
+    SourceKinds.load (reg);
+    string ranked = "";
+    foreach (var k in SourceKinds.all ()) ranked += k.key + " ";
+    check (ranked == "solus local flatpak runtimes snap third ", "kinds by rank: " + ranked);
+    check (SourceKinds.option ("third").backend_id == "mock-solus", "an option knows its backend");
+    var arranged = string.joinv (" ", SourceKinds.in_order ({ "third", "snap", "flatpak", "solus" }));
+    check (arranged == "third snap flatpak runtimes solus local", "user's order, runtimes after their apps: " + arranged);
+    check (SourceKinds.of (gimp_s) == "solus" && SourceKinds.of (gimp_f) == "flatpak", "a package's kind is its source key");
+    check (SourceKinds.of (flatpak_runtime ("org.kde.Platform/x86_64/6.9")) == "runtimes", "runtime kind");
+    var fw = Mock.pkg ("mock-fwupd", SourceKind.FIRMWARE, "dev", "Device");
+    check (SourceKinds.of (fw) == SourceKinds.OTHER, "no key: other");
+    var third = Mock.third_party_update ("google-chrome-stable");
+    check (Format.origin_label (third) == "third party", "badge says the kind's label");
+    check (Format.origin_label (gimp_f) == "flathub", "else the origin without its installation");
+    check (Format.origin_label (snap_pkg ("spotify", "Spotify")) == "snap", "snap badge");
 
     // The same app from Solus, Flathub and the Snap Store.
     var three = new GenericArray<Package> ();

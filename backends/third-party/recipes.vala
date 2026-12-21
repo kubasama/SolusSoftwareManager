@@ -21,7 +21,9 @@ namespace SolusSM.ThirdParty {
         /* Used when the checkout's commit can't be read. */
         public const string DEFAULT_BRANCH = "master";
 
-        public string id { get { return ORIGIN_THIRD_PARTY; } }
+        /* Package.origin of its apps, and the id of its catalog in settings. */
+        public const string ID = "3rd-party";
+        public string id { get { return ID; } }
         public string dir { get; construct; }
         /* Where the recipes come from: GIT_URL, or a test repository. */
         public string url { get; construct; }
@@ -50,16 +52,20 @@ namespace SolusSM.ThirdParty {
             return r;
         }
 
-        public string catalog_description () {
-            return _("Browse and install additional apps (Chrome, Spotify, Slack…), built from the vendor's download.");
-        }
+        /* "third" since before the key came from here: settings use it. */
+        public string source_key () { return "third"; }
 
-        public string catalog_help_url () {
-            return "https://help.getsol.us/docs/user/software/third-party/";
-        }
-
-        public string catalog_warning () {
-            return _("Deprecated by Solus. Use the Flatpak or Solus package instead where available.");
+        public SourceOption source_option () {
+            var o = new SourceOption (source_key (), group_title ());
+            o.summary = _("Additional apps from vendors' downloads.");
+            o.badge_label = _("third party");
+            o.rank = 40;
+            o.color = "#e5a50a";
+            o.warning = _("Deprecated by Solus. Use the Flatpak or Solus package instead where available.");
+            o.warning_label = _("Deprecated");
+            o.help_url = "https://help.getsol.us/docs/user/software/third-party/";
+            o.help_label = _("More in the Solus Help Center");
+            return o;
         }
 
         public string group_title () { return _("Third Party"); }

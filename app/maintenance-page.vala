@@ -171,13 +171,10 @@ namespace SolusSM.App {
             add (box);
         }
 
+        /* Its badge has the color of the backend's first kind of source. */
         private static string provider_css (Backend b) {
-            switch (b.source) {
-            case SourceKind.SYSTEM: return SourceKinds.SOLUS;
-            case SourceKind.FLATPAK: return SourceKinds.FLATPAK;
-            case SourceKind.SNAP: return SourceKinds.SNAP;
-            default: return SourceKinds.OTHER;
-            }
+            var kinds = b.source_options ();
+            return kinds.length > 0 ? kinds[0].key : SourceKinds.OTHER;
         }
 
         public async void estimate () {

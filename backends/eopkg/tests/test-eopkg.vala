@@ -73,6 +73,14 @@ int main (string[] args) {
                         if (installed.lookup ("google-chrome-stable").origin != "3rd-party" ||
                             installed.lookup ("google-chrome-stable").update_group != "3rd-party") { failures++; print ("  FAIL (test-eopkg.vala:80)\n"); }
                         if (installed.lookup ("spotify").state != PackageState.INSTALLED) { failures++; print ("  FAIL (test-eopkg.vala:81)\n"); }
+                        if (installed.lookup ("google-chrome-stable").source_key != "third"
+                            || installed.lookup ("glava").source_key != "local"
+                            || installed.lookup ("firefox").source_key != "solus") { failures++; print ("  FAIL: source keys\n"); }
+                        string keys = "";
+                        foreach (var opt in be.source_options ()) keys += opt.key + ":" + opt.switch_kind.to_string () + " ";
+                        if (keys != "solus:SOLUS_SM_SOURCE_SWITCH_FIXED local:SOLUS_SM_SOURCE_SWITCH_LOCAL_BUILDS third:SOLUS_SM_SOURCE_SWITCH_CATALOG ") {
+                            failures++; print ("  FAIL: source options %s\n", keys);
+                        }
                         var fl = installed.lookup ("flash-player-npapi");
                         if (fl.origin != "local" || !fl.is_stale) { failures++; print ("  FAIL (test-eopkg.vala:83)\n"); }
                         if (fl.missing_deps.length != 1 || fl.missing_deps[0] != "libgone") { failures++; print ("  FAIL (test-eopkg.vala:84)\n"); }

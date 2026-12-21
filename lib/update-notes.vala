@@ -26,4 +26,9 @@ namespace SolusSM {
         /* The notes for the current updates, or null if there are none. */
         public abstract async UpdateNotes? fetch_notes (Cancellable? cancellable = null);
     }
+
+    /* A backend that shows notes from a provider another module brings (Backend.update_notes ()). */
+    public interface UpdateNotesHost : Backend {
+        public abstract UpdateNotesProvider? notes_provider { get; set; }
+    }
 }

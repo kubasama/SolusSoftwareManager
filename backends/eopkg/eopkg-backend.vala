@@ -23,7 +23,8 @@ namespace SolusSM.Eopkg {
         public OpenedFile (string path, Entry entry) { this.path = path; this.entry = entry; }
     }
 
-    public class EopkgBackend : Object, Backend, SourceProvider, MaintenanceProvider, HistoryProvider, FileProvider {
+    public class EopkgBackend : Object, Backend, SourceProvider, MaintenanceProvider, HistoryProvider, FileProvider,
+                                UpdateNotesHost {
         public string     id           { get { return "eopkg"; } }
         public string     display_name { get { return _("Solus repositories"); } }
         public SourceKind source       { get { return SourceKind.SYSTEM; } }
@@ -32,6 +33,9 @@ namespace SolusSM.Eopkg {
         public bool installs_need_current_system () { return true; }
         public string short_name () { return OFFICIAL_REPO_NAME; }
         public bool can_be_disabled () { return false; }
+        public string search_hint () { return _("Search Solus and Flatpak"); }
+        public string tool_name () { return "eopkg"; }
+        public string obsolete_note () { return _("Solus has retired this package."); }
 
         public string root { get; construct; }
         /* Notes shown above the Solus updates, e.g. the weekly sync post. */
@@ -137,14 +141,41 @@ namespace SolusSM.Eopkg {
 
         public CatalogInfo[] optional_catalogs () {
             CatalogInfo[] r = {};
+            foreach (var prov in providers) r += new CatalogInfo (prov.id, prov.group_title ());
+            return r;
+        }
+
+        /* Package.source_key of the repositories' packages and of local builds. */
+        public const string KEY_REPOSITORY = "solus";
+        public const string KEY_LOCAL = "local";
+
+        /* The repositories, local builds, then each provider's catalog. */
+        public SourceOption[] source_options () {
+            var repo = new SourceOption (KEY_REPOSITORY, short_name ());
+            repo.summary = _("Apps from the Solus repository.");
+            repo.filter_label = _("Solus repository");
+            repo.switch_kind = SourceSwitch.FIXED;
+            repo.rank = 0;
+            var local = new SourceOption (KEY_LOCAL, _("Local"));
+            local.summary = _("Apps installed locally.");
+            local.installed_label = _("Local packages");
+            local.in_browse = false;
+            local.badge_label = _("local");
+            local.switch_kind = SourceSwitch.LOCAL_BUILDS;
+            local.rank = 10;
+            local.color = "#9141ac";
+            SourceOption[] r = { repo, local };
             foreach (var prov in providers) {
-                var c = new CatalogInfo (prov.id, prov.group_title ());
-                c.description = prov.catalog_description ();
-                c.warning = prov.catalog_warning ();
-                c.help_url = prov.catalog_help_url ();
-                r += c;
+                var o = prov.source_option ();
+                o.switch_kind = SourceSwitch.CATALOG;
+                o.catalog_id = prov.id;
+                r += o;
             }
             return r;
+        }
+
+        public AboutLine[] about_lines () {
+            return { new AboutLine (_("Not affiliated with or endorsed by the Solus team.")) };
         }
 
         public void set_catalog_enabled (string catalog_id, bool on) {
@@ -164,6 +195,7 @@ namespace SolusSM.Eopkg {
             pkg.available_version = info.version;
             pkg.available_release = info.release;
             pkg.origin = prov.id;
+            pkg.source_key = prov.source_key ();
             pkg.update_group = prov.id;
             pkg.size_unknown = true;
             return pkg;
@@ -286,6 +318,8 @@ namespace SolusSM.Eopkg {
                 break;
             }
             pkg.is_local = e.origin == Origin.LOCAL || e.origin == Origin.LOCAL_OVERRIDE;
+            pkg.source_key = e.origin == Origin.EXTERNAL ? e.provider.source_key ()
+                           : pkg.is_local ? KEY_LOCAL : KEY_REPOSITORY;
             if (ref_id != null && ref_id.has_prefix (FILE_PREFIX)) pkg.origin = Path.get_basename (ref_id);
             pkg.is_auto_installed = e.auto_installed;
             var ai = s.appinfo.lookup (name);

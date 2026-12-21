@@ -45,6 +45,9 @@ namespace SolusSM.App.Util {
         return img;
     }
 
+    /* Icon size of the app lists in Browse and Installed. */
+    public const int LIST_ICON_SIZE = 40;
+
     /* Shows a package's icon in an image, also one reused for another package. */
     public void set_package_icon (Gtk.Image img, Package p, int size) {
         var path = p.icon_path;
@@ -74,14 +77,34 @@ namespace SolusSM.App.Util {
         } catch (Error e) { }
     }
 
+    /* What the origin badge says when hovered: the backend's detail, or that it is installed from here. */
+    private string? badge_tip (Package p) {
+        bool installed = p.state != PackageState.AVAILABLE;
+        if (p.origin_detail != null) return installed ? _("Installed from %s").printf (p.origin_detail) : p.origin_detail;
+        return installed ? _("Installed from here") : null;
+    }
+
     /* Origin badge in its kind's color, with a check mark if installed. */
     public Gtk.Widget source_badge (Package p) {
         string css = "src-" + SourceKinds.of (p);
         string text = Format.origin_label (p);
         if (p.state != PackageState.AVAILABLE) text = "✓ " + text;
         var b = badge (text, css);
-        if (p.state != PackageState.AVAILABLE) b.tooltip_text = _("Installed from here");
+        b.tooltip_text = badge_tip (p);
         return b;
+    }
+
+    /* Keeps a source filter in the order of Preferences → Sources. */
+    public void follow_source_order (SourceFilter filter, Settings settings) {
+        filter.arrange (SourceKinds.in_order (settings.source_order ()));
+        settings.source_order_changed.connect (() => filter.arrange (SourceKinds.in_order (settings.source_order ())));
+    }
+
+    /* Placeholder of the Browse search box. */
+    public string search_hint (BackendRegistry registry) {
+        var b = registry.system_backend ();
+        var hint = b != null ? b.search_hint () : "";
+        return hint != "" ? hint : _("Search software");
     }
 
     /* Free bytes on the filesystem of path, -1 if unknown. */
@@ -173,8 +196,7 @@ namespace SolusSM.App.Util {
     public BadgeSpec source_badge_spec (Package p) {
         string text = Format.origin_label (p);
         bool installed = p.state != PackageState.AVAILABLE;
-        return { installed ? "✓ " + text : text, "src-" + SourceKinds.of (p),
-                 installed ? _("Installed from here") : null };
+        return { installed ? "✓ " + text : text, "src-" + SourceKinds.of (p), badge_tip (p) };
     }
 
     /* Reports on stderr if more than half a second passed since t0 (get_monotonic_time). */

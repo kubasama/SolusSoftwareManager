@@ -451,21 +451,22 @@ namespace SolusSM.App {
         private void offer_sources () {
             firmware.visible = firmware.has_provider ();
             if (!firmware.visible && pages.visible_child_name == "firmware") pages.visible_child_name = "updates";
-            bool flatpak = false, snap = false, third = false;
-            foreach (var b in registry.get_backends ()) {
-                if (b.source == SourceKind.FLATPAK) flatpak = true;
-                if (b.source == SourceKind.SNAP) snap = true;
-                foreach (var c in b.optional_catalogs ()) if (settings.catalog_enabled (c.id)) third = true;
+            foreach (var k in SourceKinds.all ()) {
+                bool on = registry.is_enabled (k.backend_id);
+                bool listed = on;
+                switch (k.switch_kind) {
+                case SourceSwitch.CATALOG:
+                    on = on && settings.catalog_enabled (k.catalog_id);   // installed ones stay findable when switched off
+                    break;
+                case SourceSwitch.LOCAL_BUILDS:
+                    on = listed = on && settings.show_local_builds;
+                    break;
+                default:
+                    break;
+                }
+                browse.filter.set_offered (k.key, on);
+                installed.filter.set_offered (k.key, listed);
             }
-            foreach (var f in new SourceFilter[] { installed.filter, browse.filter }) {
-                f.set_offered (SourceKinds.FLATPAK, flatpak);
-                f.set_offered (SourceKinds.RUNTIMES, flatpak);
-                f.set_offered (SourceKinds.SNAP, snap);
-            }
-            browse.filter.set_offered (SourceKinds.THIRD, third);   // Installed still shows them
-            bool local = settings.show_local_builds;
-            installed.filter.set_offered (SourceKinds.LOCAL, local);
-            browse.filter.set_offered (SourceKinds.LOCAL, local);
         }
 
         /* Package data is loaded. Until then the Updates list may be the last session's. */
@@ -530,8 +531,13 @@ namespace SolusSM.App {
             yield registry.load_all ();
             registry.disconnect (partial);
             busy_bar.tooltip_text = null;
-            if (registry.any_busy ())
-                show_error (_("Another package manager (eopkg) is running. Changes will wait until it finishes."));
+            var busy = registry.first_busy ();
+            if (busy != null) {
+                var text = busy.busy_message ();
+                /* Translators: %s is the package manager's command, e.g. eopkg. */
+                show_error (text != "" ? text : _("Another package manager (%s) is running. Changes will wait until it finishes.")
+                                                .printf (busy.tool_name ()));
+            }
             yield reload_pages ();
             Util.report_slow ("startup", t0);
             watch_background_checks ();
@@ -752,10 +758,10 @@ namespace SolusSM.App {
 
         private void load_colors (Gtk.CssProvider p) {
             var b = new StringBuilder ();
-            foreach (var k in Settings.COLOR_KINDS) {
-                var c = settings.color (k);
+            foreach (var k in SourceKinds.all ()) {
+                var c = settings.color (k.color_of != "" ? k.color_of : k.key);
                 if (c == "") continue;
-                b.append (".sm-badge.src-%s { background-color: alpha(%s, 0.28); }\n".printf (k, c));
+                b.append (".sm-badge.src-%s { background-color: alpha(%s, 0.28); }\n".printf (k.key, c));
             }
             try { p.load_from_data (b.str); } catch (Error e) { warning ("colors: %s", e.message); }
         }

@@ -33,12 +33,14 @@ namespace SolusSM.Eopkg {
         /* Everything it can install, for Browse. */
         public virtual string[] all_names () { return {}; }
 
-        /* Description in Preferences. */
-        public virtual string catalog_description () { return ""; }
-        /* Shown as a warning, "" for none. */
-        public virtual string catalog_warning () { return ""; }
-        /* Help page, "" for none. */
-        public virtual string catalog_help_url () { return ""; }
+        /* Package.source_key of its packages. */
+        public virtual string source_key () { return id; }
+
+        /*
+         * Its row in Preferences → Sources and its badge. The backend makes it
+         * the switch of this provider's catalog.
+         */
+        public virtual SourceOption source_option () { return new SourceOption (source_key (), group_title ()); }
 
 
         /* Title of this provider's group on the Updates page. */

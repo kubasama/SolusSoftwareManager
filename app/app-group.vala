@@ -1,28 +1,6 @@
 /* Groups the same app from several sources into one entry, by AppStream id or name. */
 namespace SolusSM.App {
 
-    /* The source kinds offered in the Browse and Installed filters. */
-    namespace SourceKinds {
-        public const string SOLUS = "solus";
-        public const string THIRD = "third";
-        public const string LOCAL = "local";
-        public const string FLATPAK = "flatpak";
-        public const string RUNTIMES = "runtimes";
-        public const string SNAP = "snap";
-        public const string OTHER = "other";
-
-        /* The kind of a package. */
-        public string of (Package p) {
-            if (p.source == SourceKind.FLATPAK) return p.is_runtime ? RUNTIMES : FLATPAK;
-            if (p.source == SourceKind.SNAP) return SNAP;
-            if (p.source != SourceKind.SYSTEM) return OTHER;
-            if (p.origin == ORIGIN_THIRD_PARTY) return THIRD;
-            if (p.is_local) return LOCAL;
-            return SOLUS;
-        }
-    }
-
-
     public class AppGroup : Object {
         public GenericArray<Package> members = new GenericArray<Package> ();
         /* The installed package, or else the one from the preferred source. */

@@ -1,0 +1,4 @@
+namespace SolusSM.Example {
+    /* Where main.json and extras.json are installed. */
+    public const string REPO_DIR = "@REPO_DIR@";
+}

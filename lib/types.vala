@@ -8,8 +8,7 @@ namespace SolusSM {
         return r;
     }
 
-    /* Package.origin of Third Party apps and of local builds. */
-    public const string ORIGIN_THIRD_PARTY = "3rd-party";
+    /* Package.origin of local builds. */
     public const string ORIGIN_LOCAL = "local";
 
     /* Where a package comes from. Used for grouping and badges. */
@@ -81,9 +80,21 @@ namespace SolusSM {
          * eopkg repos the highest-priority one wins, as in eopkg.
          */
         public string?      origin            { get; set; default = null; }
+        /*
+         * One line for the origin badge's tooltip: where exactly the version comes
+         * from ("universe, noble-updates"). null for the generic text.
+         */
+        public string?      origin_detail     { get; set; default = null; }
+        /* The key of the backend's SourceOption it belongs to: "flatpak", "runtimes". */
+        public string       source_key        { get; set; default = ""; }
         /* eopkg release numbers. Updates are decided on these, not on versions. */
         public int          installed_release { get; set; default = 0; }
         public int          available_release { get; set; default = 0; }
+        /*
+         * Identifies the offered build where a rebuild can keep its version:
+         * Flatpak's commit, Snap's revision. null if the version and release do.
+         */
+        public string?      available_build   { get; set; default = null; }
         /* Not from any enabled source, or a local build of a repo package. */
         public bool         is_local          { get; set; default = false; }
         /* Installed as a dependency. */
@@ -177,7 +188,9 @@ namespace SolusSM {
         FULL_SYSTEM_ACCESS,      // package: not sandboxed (classic snap)
         KEEP_POWERED,            // device: keep the computer plugged in
         UNUSABLE_DURING_UPDATE,  // device
-        FROM_FILE                // package, file name: from a file, not from a source
+        FROM_FILE,               // package, file name: from a file, not from a source
+        THIRD_PARTY_SOURCE,      // package, source: not part of the distribution (a PPA)
+        RESTRICTED_SOURCE        // package, source: licensing restrictions or limited support
     }
 
     public class PlanWarning : Object {

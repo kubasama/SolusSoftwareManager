@@ -57,6 +57,27 @@ sudo eopkg it ~/PathToDownload/solus-sm-*.eopkg
 
 The app is called **Software** in the menu (`solus-sm` from a terminal).
 
+## Update
+
+New versions are published on the [Releases](https://github.com/kubasama/SolusSoftwareManager/releases) page.
+To be notified, use **Watch → Custom → Releases** on this repository. Download the new `.eopkg` and install it
+the same way; eopkg replaces the installed version and the settings are kept:
+
+```sh
+pkill -x solus-sm
+sudo eopkg it ~/PathToDownload/solus-sm-*.eopkg
+```
+
+The background update check (`solus-sm-notifier`) switches to the new version at the next login.
+
+## Uninstall
+
+```sh
+sudo eopkg rm solus-sm
+```
+
+Settings stay in `~/.config/solus-sm` and cached data in `~/.cache/solus-sm`; delete those folders to remove them too.
+
 ## Build from source
 
 ```sh
@@ -109,6 +130,19 @@ packaging/release.sh --publish  # also creates the GitHub release and attaches t
 >   applet for Budgie on Wayland.
 > - [Budgie Classic Alt-Tab Switcher](https://github.com/kubasama/budgie-classic-alttab-switcher): the classic icon-grid
 >   Alt+Tab switcher for Budgie on Wayland.
+
+## Other distributions
+
+Software is made for Solus, but the app's code outside `backends/` doesn't depend on it. The build picks up every folder in
+`backends/` that has a `meson.build`, and each folder registers itself. Another distribution can use the app by
+adding its own folders and switching the Solus ones off with `-Deopkg=disabled`. That also turns off the Third Party
+recipes and the weekly sync notes.
+
+- `backends/example` is the place to start: a complete package manager for a made-up distribution, kept in JSON
+  files. Its README lists every hook and where the app uses it. It is built only with `-Dexamples=true`.
+- `backends/example-notes` shows release notes above the updates. It is a simpler version of `backends/sync-notes`,
+  which shows the weekly Solus blog post. A folder that builds on another one names it in a file called `extends`.
+- `backends/eopkg` is the real thing for Solus: a root helper behind polkit, and its package database read directly.
 
 ## License
 

@@ -3,13 +3,15 @@
  * notification that opens the Updates page. Started at login by autostart.
  *
  * It refreshes the package lists only when that needs no password, notifies
- * once per set of updates and reminds about a pending restart. The time of
+ * once about each update and reminds about a pending restart. The time of
  * the last check is kept in ~/.cache/solus-sm so the interval holds across
  * logins. It exits when background checks are turned off.
  *
  * Each check runs in a child process (--check) so the long-running parent
- * doesn't keep package data in memory. The child prints three lines: a key
- * for the set of updates, the title and the text. Nothing if there are none.
+ * doesn't keep package data in memory. The child prints a key for the set of
+ * updates, the title and the text, then a key for each update, one per line.
+ * Nothing if there are none. (The first key is what a notifier from before
+ * 0.2.0 reads: one can still be running after an upgrade, until the next login.)
  * It also saves the list for the app (Snapshot), so the Updates page shows it
  * at once, and an open app reloads.
  *
@@ -23,6 +25,7 @@ namespace SolusSM.App {
         public abstract async uint32 send (string app_name, uint32 replaces_id, string app_icon, string summary,
                                              string body, string[] actions, HashTable<string, Variant> hints,
                                              int32 expire_timeout) throws Error;
+        public abstract async void close_notification (uint32 id) throws Error;
         public signal void action_invoked (uint32 id, string action_key);
         public signal void notification_closed (uint32 id, uint32 reason);
     }
@@ -42,21 +45,33 @@ namespace SolusSM.App {
             Snapshot.mark_background_check ();
             var model = new UpdateModel (updates, registry.update_groups ());
             if (model.count () == 0) return 0;
-            stdout.printf ("%s\n%s\n%s\n", signature (model), summary (model), body (model));
+            var keys = keys (model);
+            stdout.printf ("%s\n%s\n%s\n%s\n", signature (keys), summary (model), body (model), string.joinv ("\n", keys));
             return 0;
         }
 
-        /* Identifies the set of updates, so a new release notifies again. */
-        public static string signature (UpdateModel m) {
-            var parts = new GenericArray<string> ();
+        /* Identifies an update down to its build, so a rebuild of the same version is a new one. */
+        public static string key (Package p) {
+            return Checksum.compute_for_string (ChecksumType.SHA256, "%s:%s:%d:%s".printf (
+                p.pkg_ref.to_string (), p.available_version ?? "", p.available_release, p.available_build ?? ""));
+        }
+
+        /* The key of each update, sorted. */
+        public static string[] keys (UpdateModel m) {
+            var all = new GenericArray<string> ();
             foreach (var g in m.groups) {
-                foreach (var p in g.items) parts.add ("%s:%s".printf (p.pkg_ref.to_string (), p.available_version ?? ""));
-                foreach (var p in g.companions) parts.add ("%s:%s".printf (p.pkg_ref.to_string (), p.available_version ?? ""));
+                foreach (var p in g.items) all.add (key (p));
+                foreach (var p in g.companions) all.add (key (p));
             }
-            parts.sort (strcmp);
-            var all = new StringBuilder ();
-            foreach (var x in parts) all.append (x).append_c ('\n');
-            return Checksum.compute_for_string (ChecksumType.SHA256, all.str);
+            all.sort (strcmp);
+            string[] r = {};
+            foreach (var k in all) r += k;
+            return r;
+        }
+
+        /* Identifies the whole set. */
+        public static string signature (string[] keys) {
+            return Checksum.compute_for_string (ChecksumType.SHA256, string.joinv ("\n", keys));
         }
 
         /* For example "Solus 12 · Flatpak 2 · Firmware 1". */
@@ -161,22 +176,34 @@ namespace SolusSM.App {
                 return;
             }
             var lines = (out_s ?? "").strip ().split ("\n");
-            if (!notify || lines.length < 3 || lines[0] == previous ()) return;
-            if (yield show (lines[1], lines[2])) remember (lines[0]);
+            if (!notify || lines.length < 4) return;
+            // Only if something is new: installing some of the updates is no news.
+            var seen = notified ();
+            string[] fresh = {};
+            foreach (var key in lines[3:lines.length]) if (!(key in seen)) fresh += key;
+            if (fresh.length == 0) return;
+            if (yield show (lines[1], lines[2])) remember (seen, fresh);
         }
 
-        private string previous () {
+        /* Keys of the updates already notified about, oldest first. */
+        private string[] notified () {
             try {
                 string s;
                 FileUtils.get_contents (seen_path, out s);
-                return s.strip ();
-            } catch (Error e) { return ""; }
+                return s.strip ().split ("\n");
+            } catch (Error e) { return {}; }
         }
 
-        private void remember (string key) {
+        /* Keeps the newest keys: enough for every update of a big release several times over. */
+        const int KEYS_KEPT = 10000;
+
+        private void remember (string[] seen, string[] fresh) {
+            string[] all = seen;
+            foreach (var key in fresh) all += key;
+            if (all.length > KEYS_KEPT) all = all[all.length - KEYS_KEPT:all.length];
             try {
                 DirUtils.create_with_parents (Path.get_dirname (seen_path), 0700);
-                FileUtils.set_contents (seen_path, key + "\n");
+                FileUtils.set_contents (seen_path, string.joinv ("\n", all) + "\n");
             } catch (Error e) { warning ("%s", e.message); }
         }
 
@@ -185,8 +212,12 @@ namespace SolusSM.App {
             return shown != 0;
         }
 
-        /* Shows a notification, replacing `replaces`. Returns 0 on failure. */
-        private async uint32 send (uint32 replaces, string title, string text) {
+        /*
+         * Shows a notification and takes away the `old` one. Not with Notify's
+         * replaces_id: some desktops then only change the old one in the list,
+         * and nothing pops up. Returns 0 on failure.
+         */
+        private async uint32 send (uint32 old, string title, string text) {
             try {
                 if (bus == null) {
                     bus = yield Bus.get_proxy<Notifications> (BusType.SESSION, "org.freedesktop.Notifications",
@@ -198,7 +229,11 @@ namespace SolusSM.App {
                 var hints = new HashTable<string, Variant> (str_hash, str_equal);
                 hints.insert ("desktop-entry", new Variant.string (APP_ID));
                 hints.insert ("urgency", new Variant.byte (1));
-                var id = yield bus.send (_("Software"), replaces, "system-software-install", title, text,
+                if (old != 0) {
+                    try { yield bus.close_notification (old); }
+                    catch (Error e) { debug ("closing the old notification: %s", e.message); }   // already gone
+                }
+                var id = yield bus.send (_("Software"), 0, "system-software-install", title, text,
                                          { "default", _("Open Software"), "open", _("Open Software") }, hints, -1);
                 debug ("notified: %s: %s", title, text);
                 return id;

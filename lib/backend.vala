@@ -124,21 +124,80 @@ namespace SolusSM {
     }
 
     /*
-     * Extra software a backend can offer in Browse when turned on in
-     * Preferences (eopkg's Third Party recipes).
+     * Extra software a backend can offer in Browse when switched on in
+     * Preferences (eopkg's Third Party recipes). Its row there is a
+     * SourceOption with switch_kind CATALOG.
      */
     public class CatalogInfo : Object {
         public string id { get; construct; }
         public string title { get; construct; }
-        public string description { get; set; default = ""; }
-        /* Shown as a warning next to the switch, "" for none. */
-        public string warning { get; set; default = ""; }
-        /* Help link, "" for none. */
-        public string help_url { get; set; default = ""; }
 
         public CatalogInfo (string id, string title) {
             Object (id: id, title: title);
         }
+    }
+
+    /* How a source's switch in Preferences → Sources works. */
+    public enum SourceSwitch {
+        FIXED,         // always on: the distribution's own repositories
+        BACKEND,       // switches the whole backend on and off
+        CATALOG,       // switches one of the backend's optional catalogs (catalog_id)
+        LOCAL_BUILDS   // shows or hides packages installed from no source
+    }
+
+    /*
+     * A kind of source a backend offers. Each is a row in Preferences →
+     * Sources (switch, install order, badge color), a choice in the Browse
+     * and Installed source filters, and the badge of the packages whose
+     * Package.source_key is its key.
+     */
+    public class SourceOption : Object {
+        /* Settings, badges and filters use it, so it must not change: "flatpak". */
+        public string key { get; construct; }
+        public string title { get; construct; }
+        /* The line under its row in Preferences. */
+        public string summary { get; set; default = ""; }
+        /* Its entry in the Browse and Installed filters, "" for the title. */
+        public string filter_label { get; set; default = ""; }
+        /* Its entry in the Installed filter if different: "Flatpak apps". */
+        public string installed_label { get; set; default = ""; }
+        public bool in_browse { get; set; default = true; }
+        public bool in_installed { get; set; default = true; }
+        /* A row in Preferences. Without one it follows the backend (Flatpak runtimes). */
+        public bool in_preferences { get; set; default = true; }
+        /* Its place in the default install order and in the filters, lowest first. */
+        public int rank { get; set; default = 50; }
+        /* Default badge color "#rrggbb", "" for the theme's gray. */
+        public string color { get; set; default = ""; }
+        /* Uses the color of the option with this key instead of its own. */
+        public string color_of { get; set; default = ""; }
+        /* What the badge says, "" for Package.origin without its installation. */
+        public string badge_label { get; set; default = ""; }
+        public SourceSwitch switch_kind { get; set; default = SourceSwitch.BACKEND; }
+        /* With CATALOG: which of the backend's optional_catalogs (). */
+        public string catalog_id { get; set; default = ""; }
+        /* A warning next to its title, "" for none, with a short label ("Deprecated"). */
+        public string warning { get; set; default = ""; }
+        public string warning_label { get; set; default = ""; }
+        /* A link under it, "" for none, and its text. */
+        public string help_url { get; set; default = ""; }
+        public string help_label { get; set; default = _("More information"); }
+        /* The backend that offers it. BackendRegistry.source_options () fills it in. */
+        public string backend_id { get; set; default = ""; }
+
+        public SourceOption (string key, string title) {
+            Object (key: key, title: title);
+        }
+
+        public string browse_label () { return filter_label != "" ? filter_label : title; }
+        public string installed_filter_label () { return installed_label != "" ? installed_label : browse_label (); }
+    }
+
+    /* A line on the About page, a link if url isn't "". */
+    public class AboutLine : Object {
+        public string text { get; construct; }
+        public string url { get; construct; }
+        public AboutLine (string text, string url = "") { Object (text: text, url: url); }
     }
 
     public interface Backend : Object {
@@ -210,8 +269,31 @@ namespace SolusSM {
         public virtual CatalogInfo[] optional_catalogs () { return {}; }
         public virtual void set_catalog_enabled (string catalog_id, bool enabled) {}
 
+        /*
+         * The kinds of source it offers (SourceOption), by default one named
+         * after the backend. Every package it lists has one of their keys as
+         * Package.source_key. None for a backend outside Preferences → Sources.
+         */
+        public virtual SourceOption[] source_options () { return { new SourceOption (id, short_name ()) }; }
+
+        /*
+         * How the UI names this backend, so the app doesn't have to know which
+         * distribution it runs on. The texts of the system package manager
+         * (SourceKind.SYSTEM) name the distribution's own software.
+         */
+        /* Lines for the About page: credits, links, disclaimers. */
+        public virtual AboutLine[] about_lines () { return {}; }
+        /* Placeholder of the Browse search box, "" for the generic one. */
+        public virtual string search_hint () { return ""; }
+        /* The command line tool behind it, for badges: "eopkg". */
+        public virtual string tool_name () { return short_name (); }
+        /* Why a package is marked obsolete: "Solus has retired this package." */
+        public virtual string obsolete_note () { return _("No longer offered by its source."); }
+
         /* Whether another process is using the package manager right now. */
         public virtual bool is_busy () { return false; }
+        /* The message while it is, "" for the app's generic one naming tool_name (). */
+        public virtual string busy_message () { return ""; }
 
         /* Whether refresh() can run without a password prompt. */
         public virtual bool can_refresh_silently () { return true; }

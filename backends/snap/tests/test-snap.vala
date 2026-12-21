@@ -28,7 +28,14 @@ Package? named (GenericArray<Package> l, string id) {
 }
 
 async void run (string socket) {
-    var be = new Snap.SnapBackend (socket, "/nonexistent");
+    string data;
+    try {
+        data = DirUtils.make_tmp ("snapdata-XXXXXX");
+    } catch (FileError e) {
+        error ("temporary folder: %s", e.message);
+    }
+    DirUtils.create (Path.build_filename (data, "firefox"), 0755);
+    var be = new Snap.SnapBackend (socket, "/nonexistent", data);
     be.poll_ms = 10;
     check (be.is_available (), "socket found");
     try {
@@ -41,6 +48,16 @@ async void run (string socket) {
                "update 140.0 -> 141.0");
         check (ff.origin == "Snap Store · Mozilla", "origin with publisher: " + ff.origin);
         check (ff.download_size == 25000000, "download size from the store");
+        check (ff.updated_at == 1793956830, "updated when the current revision was installed");
+        var created = File.new_for_path (Path.build_filename (data, "firefox"))
+            .query_info (FileAttribute.TIME_CREATED, FileQueryInfoFlags.NONE);
+        if (created.has_attribute (FileAttribute.TIME_CREATED))
+            check (ff.installed_at == (int64) created.get_attribute_uint64 (FileAttribute.TIME_CREATED),
+                   "installed when its data folder was made");
+        DirUtils.remove (Path.build_filename (data, "firefox"));
+        DirUtils.remove (data);
+        var core = named (inst, "core22");
+        check (core != null && core.installed_at == core.updated_at, "installed falls back to the revision without a data folder");
 
         var ups = yield be.list_updates ();
         check (ups.length == 1 && ups[0].pkg_ref.id == "firefox", "one update");

@@ -70,7 +70,14 @@ namespace SolusSM.App {
                 if (!by_backend.contains (s.backend_id)) { by_backend.insert (s.backend_id, new GenericArray<PackageSource> ()); order += s.backend_id; }
                 by_backend.lookup (s.backend_id).add (s);
             }
-            foreach (var bid in order) {
+            // Backends in the order of Preferences → Sources, ones without a row there last.
+            string[] sorted = {};
+            foreach (var key in SourceKinds.in_order (win.settings.source_order ())) {
+                var bid = SourceKinds.option (key).backend_id;
+                if (bid in order && !(bid in sorted)) sorted += bid;
+            }
+            foreach (var bid in order) if (!(bid in sorted)) sorted += bid;
+            foreach (var bid in sorted) {
                 var srcs = by_backend.lookup (bid);
                 var form = provider (bid).source_form ();
                 // The priority is either the list order (eopkg) or a number where higher wins (Flatpak).
@@ -565,88 +572,78 @@ namespace SolusSM.App {
             return null;
         }
 
-        private CatalogInfo? third_catalog () {
-            foreach (var b in registry.get_backends (true))
-                foreach (var c in b.optional_catalogs ()) return c;
-            return null;
-        }
-
-        /* The kinds available in this build, in the user's order. */
-        private string[] present_kinds () {
-            string[] r = {};
-            foreach (var k in settings.source_order ()) {
-                bool here = (k == "solus" || k == "local") ? backend_of (SourceKind.SYSTEM) != null
-                          : k == "flatpak" ? backend_of (SourceKind.FLATPAK) != null
-                          : k == "snap" ? backend_of (SourceKind.SNAP) != null
-                          : k == "third" ? third_catalog () != null : false;
-                if (here) r += k;
+        /* The rows, in the user's order. */
+        private SourceOption[] rows () {
+            SourceOption[] r = {};
+            foreach (var key in settings.source_order ()) {
+                var o = SourceKinds.option (key);
+                if (o != null && o.in_preferences) r += o;
             }
             return r;
         }
 
         private void fill_sources () {
             foreach (var c in sources_list.get_children ()) c.destroy ();
-            var kinds = present_kinds ();
-            for (int i = 0; i < kinds.length; i++) sources_list.add (source_row (kinds[i], i, kinds.length));
+            var list = rows ();
+            for (int i = 0; i < list.length; i++) sources_list.add (source_row (list[i], i, list.length));
             sources_list.show_all ();
         }
 
-        /* Number, color, name and description, move buttons, switch. */
-        private Gtk.ListBoxRow source_row (string kind, int i, int n) {
-            string title = "", sub = "";
-            Gtk.Switch? sw = new Gtk.Switch ();
-            CatalogInfo? cat = null;
-            switch (kind) {
-            case "solus":
-                title = "Solus"; sub = _("Apps from the Solus repository.");
+        /* The switch of a row, as its kind says. */
+        private Gtk.Switch source_switch (SourceOption o) {
+            var sw = new Gtk.Switch ();
+            switch (o.switch_kind) {
+            case SourceSwitch.FIXED:
                 sw.active = true;
                 sw.sensitive = false;
                 sw.tooltip_text = _("Can't be switched off");
                 break;
-            case "local":
-                title = _("Local"); sub = _("Apps installed locally.");
+            case SourceSwitch.LOCAL_BUILDS:
                 settings.bind_property ("show-local-builds", sw, "active",
                                         BindingFlags.SYNC_CREATE | BindingFlags.BIDIRECTIONAL);
                 break;
-            case "third":
-                cat = third_catalog ();
-                title = cat.title; sub = _("Additional apps from vendors' downloads.");
-                sw.active = settings.catalog_enabled (cat.id);
-                var cid = cat.id;
+            case SourceSwitch.CATALOG:
+                sw.active = settings.catalog_enabled (o.catalog_id);
+                var cid = o.catalog_id;
                 sw.notify["active"].connect (() => settings.set_catalog_enabled (cid, sw.active));
                 break;
             default:
-                var b = backend_of (kind == "flatpak" ? SourceKind.FLATPAK : SourceKind.SNAP);
-                title = b.short_name ();
-                sub = kind == "flatpak" ? _("Apps from Flathub and other Flatpak remotes.") : _("Apps from the Snap Store.");
-                sw.active = settings.backend_enabled (b.id);
-                var bid = b.id;
+                sw.active = settings.backend_enabled (o.backend_id);
+                var bid = o.backend_id;
                 sw.notify["active"].connect (() => settings.set_backend_enabled (bid, sw.active));
                 break;
             }
-            var row = plain_row (kind, title, sub, sw, i + 1);
+            return sw;
+        }
+
+        /* Number, color, name and description with any warning and link, move buttons, switch. */
+        private Gtk.ListBoxRow source_row (SourceOption o, int i, int n) {
+            var row = plain_row (o.key, o.title, o.summary, source_switch (o), i + 1);
             var line = (Gtk.Box) row.get_child ();
             var text = (Gtk.Box) line.get_data<Gtk.Box> ("text");
-            if (cat != null && cat.warning != "") {
+            if (o.warning != "") {
                 var title_box = (Gtk.Box) text.get_children ().nth_data (0);
                 var warn = new Gtk.Image.from_icon_name ("dialog-warning-symbolic", Gtk.IconSize.MENU);
                 warn.get_style_context ().add_class ("sm-warning");
-                warn.tooltip_text = cat.warning;
+                warn.tooltip_text = o.warning;
                 title_box.add (warn);
-                var dep = Util.dim_label (_("Deprecated"));
-                dep.get_style_context ().add_class ("sm-small");
-                dep.get_style_context ().add_class ("sm-warning");
-                dep.tooltip_text = cat.warning;
-                title_box.add (dep);
+                if (o.warning_label != "") {
+                    var dep = Util.dim_label (o.warning_label);
+                    dep.get_style_context ().add_class ("sm-small");
+                    dep.get_style_context ().add_class ("sm-warning");
+                    dep.tooltip_text = o.warning;
+                    title_box.add (dep);
+                }
             }
-            if (cat != null && cat.help_url != "") {
-                var link = new Gtk.LinkButton.with_label (cat.help_url, _("More in the Solus Help Center"));
+            if (o.help_url != "") {
+                var link = new Gtk.LinkButton.with_label (o.help_url, o.help_label);
                 link.halign = Gtk.Align.START;
                 link.get_style_context ().add_class ("sm-small");
                 link.get_style_context ().add_class ("sm-inline-link");
                 text.add (link);
             }
-            var arrows = Util.move_buttons (i, n, (by) => move_source (kind, by));
+            var key = o.key;
+            var arrows = Util.move_buttons (i, n, (by) => move_source (key, by));
             line.add (arrows);
             line.reorder_child (arrows, (int) line.get_children ().length () - 2);   // before the switch
             return row;
@@ -698,25 +695,24 @@ namespace SolusSM.App {
             return row;
         }
 
-        private static bool listed (string[] l, string k) {
-            foreach (var x in l) if (x == k) return true;
-            return false;
-        }
-
-        /* Moves a source up or down by one. */
+        /* Moves a source up or down by one, past kinds without a row. */
         private void move_source (string kind, int dir) {
             string[] all = settings.source_order ();
-            var present = present_kinds ();
             int at = -1;
             for (int i = 0; i < all.length; i++) if (all[i] == kind) at = i;
             int to = at + dir;
-            while (to >= 0 && to < all.length && !listed (present, all[to])) to += dir;
+            while (to >= 0 && to < all.length && !has_row (all[to])) to += dir;
             if (at < 0 || to < 0 || to >= all.length) return;
             string[] o = all;
             o[at] = o[to];
             o[to] = kind;
             settings.set_source_order (o);
             Idle.add (() => { fill_sources (); return Source.REMOVE; });
+        }
+
+        private static bool has_row (string key) {
+            var o = SourceKinds.option (key);
+            return o != null && o.in_preferences;
         }
 
         /* "" (the theme's color) shows as gray. */
@@ -731,8 +727,8 @@ namespace SolusSM.App {
         }
     }
 
-    /* The About dialog. */
-    public void show_about (Gtk.Window parent) {
+    /* The About dialog: the app, then what each backend adds (AboutLine). */
+    public void show_about (Gtk.Window parent, BackendRegistry registry) {
         var d = (Gtk.Dialog) Object.new (typeof (Gtk.Dialog), "use-header-bar", 1, "title", _("About Software"),
                                          "transient-for", parent, "modal", true);
         d.resizable = false;
@@ -749,7 +745,7 @@ namespace SolusSM.App {
         var ver = Util.dim_label (Config.VERSION);
         ver.xalign = 0.5f;
         box.add (ver);
-        var what = new Gtk.Label (_("Install, update and manage software on Solus."));
+        var what = new Gtk.Label (_("Install, update and manage software."));
         what.margin_top = 10;
         what.wrap = true;
         what.justify = Gtk.Justification.CENTER;
@@ -758,18 +754,11 @@ namespace SolusSM.App {
         site.get_style_context ().add_class ("sm-inline-link");
         site.halign = Gtk.Align.CENTER;
         box.add (site);
-        bool first = true;
-        foreach (var line in new string[] { _("This program comes with absolutely no warranty."),
-                                            _("Not affiliated with or endorsed by the Solus team.") }) {
-            var l = Util.dim_label (line);
-            l.xalign = 0.5f;
-            l.wrap = true;
-            l.justify = Gtk.Justification.CENTER;
-            l.get_style_context ().add_class ("sm-small");
-            if (first) l.margin_top = 14;
-            first = false;
-            box.add (l);
-        }
+        var warranty = about_line (new AboutLine (_("This program comes with absolutely no warranty.")));
+        warranty.margin_top = 14;
+        box.add (warranty);
+        foreach (var b in registry.get_backends (true))
+            foreach (var line in b.about_lines ()) box.add (about_line (line));
         var lic = new Gtk.LinkButton.with_label ("https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
                                                  _("GNU General Public License, version 2 or later"));
         lic.get_style_context ().add_class ("sm-small");
@@ -780,5 +769,22 @@ namespace SolusSM.App {
         d.response.connect (() => d.destroy ());
         GtkCompat.dialog_content (d).show_all ();
         d.present ();
+    }
+
+    /* A small centered line, or a link. */
+    private Gtk.Widget about_line (AboutLine line) {
+        if (line.url != "") {
+            var link = new Gtk.LinkButton.with_label (line.url, line.text);
+            link.get_style_context ().add_class ("sm-small");
+            link.get_style_context ().add_class ("sm-inline-link");
+            link.halign = Gtk.Align.CENTER;
+            return link;
+        }
+        var l = Util.dim_label (line.text);
+        l.xalign = 0.5f;
+        l.wrap = true;
+        l.justify = Gtk.Justification.CENTER;
+        l.get_style_context ().add_class ("sm-small");
+        return l;
     }
 }

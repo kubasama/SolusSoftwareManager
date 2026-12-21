@@ -23,6 +23,8 @@ namespace SolusSM.Firmware {
         public bool       exclusive    { get { return true; } }
 
         public string short_name () { return _("Firmware"); }
+        /* Devices aren't a source of software: the Firmware page and Preferences have their own switch. */
+        public SourceOption[] source_options () { return {}; }
         /* Firmware can only be updated. */
         public bool can_remove () { return false; }
         public string updates_note () { return _("Some finish on the next restart."); }

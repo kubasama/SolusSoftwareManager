@@ -1,0 +1,14 @@
+{
+  "title": "Example OS 2026.12 is out",
+  "date": "2026-12-18",
+  "url": "https://example.org/news/2026-12",
+  "discussion": "https://example.org/forum/2026-12",
+  "paragraphs": [
+    "This month brings Hello 2.13, a newer kernel and a security fix for Pixel Paint.",
+    "## Highlights",
+    "- Hello greets in twelve more languages.",
+    "- Pixel Paint fixes a crash when opening damaged images.",
+    "## Restart needed",
+    "The new kernel is used after the next restart."
+  ]
+}

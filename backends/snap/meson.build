@@ -5,7 +5,7 @@ snap_enabled = snap_json.found() and snap_gio_unix.found() and not get_option('s
 
 if snap_enabled
   libsnap_backend = static_library('snap-backend',
-    'snapd-client.vala', 'snap-backend.vala',
+    'snapd-client.vala', 'snap-backend.vala', 'register.vala',
     compat_vapis,
     dependencies: [solussm_dep, snap_json, snap_gio_unix],
   )
@@ -13,7 +13,7 @@ if snap_enabled
     dependencies: [solussm_dep, snap_json, snap_gio_unix],
     include_directories: include_directories('.'))
   backend_deps += snap_dep
-  backend_defines += 'HAVE_SNAP'
+  backend_registrars += 'SolusSM.Snap.register'
 
   # A fake snapd with installed snaps, a store, old revisions and changes.
   test('snap', executable('test-snap', 'tests/test-snap.vala', test_check, dependencies: [snap_dep]),

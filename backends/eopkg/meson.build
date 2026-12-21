@@ -29,6 +29,7 @@ if eopkg_enabled
     'eopkg-index.vala',
     'eopkg-resolver.vala',
     'eopkg-backend.vala',
+    'register.vala',
     'origin-provider.vala',
     'helper-client.vala',
     'maintenance-tasks.vala',
@@ -41,7 +42,7 @@ if eopkg_enabled
     dependencies: [solussm_dep, posix, json],
     include_directories: include_directories('.'))
   backend_deps += eopkg_dep
-  backend_defines += 'HAVE_EOPKG'
+  backend_registrars += 'SolusSM.Eopkg.register'
 
   # Root helper. The polkit policy pins this exact path.
   install_data('helper/solus-sm-helper', 'helper/solus-sm-refresh', 'helper/solus-sm-trust',

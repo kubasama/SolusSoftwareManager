@@ -16,12 +16,23 @@ namespace SolusSM.Snap {
         public string     id           { get { return "snap"; } }
         public string     display_name { get { return "Snap"; } }
         public SourceKind source       { get { return SourceKind.SNAP; } }
+
+        public SourceOption[] source_options () {
+            var o = new SourceOption (id, display_name);
+            o.summary = _("Apps from the Snap Store.");
+            o.badge_label = "snap";
+            o.rank = 30;
+            o.color = "#82bea0";
+            return { o };
+        }
         /* One change at a time keeps the progress readable. */
         public bool       exclusive    { get { return true; } }
 
         public SnapdClient client { get; construct; }
         /* Where snaps are mounted, for icons. */
         public string snap_root { get; construct; }
+        /* Where snaps keep their data: a folder made at first install and kept across updates. */
+        public string data_root { get; construct; }
         /* Milliseconds between change polls. */
         public uint poll_ms = 300;
 
@@ -29,9 +40,9 @@ namespace SolusSM.Snap {
         /* Store info from searches and details, for plan and execute. */
         private HashTable<string, Json.Object> catalog = new HashTable<string, Json.Object> (str_hash, str_equal);
 
-        public SnapBackend (string? socket = null, string snap_root = "/snap") {
+        public SnapBackend (string? socket = null, string snap_root = "/snap", string data_root = "/var/snap") {
             Object (client: new SnapdClient (socket ?? Environment.get_variable ("SOLUS_SM_SNAPD_SOCKET") ?? "/run/snapd.socket"),
-                    snap_root: snap_root);
+                    snap_root: snap_root, data_root: data_root);
         }
 
         public bool is_available () {
@@ -99,11 +110,25 @@ namespace SolusSM.Snap {
             return null;
         }
 
+        /* When the snap's data folder was made, which is its first install; else the current
+         * revision's install, where the file system keeps no creation times. */
+        private int64 first_installed (string name, int64 fallback) {
+            try {
+                var info = File.new_for_path (Path.build_filename (data_root, name))
+                    .query_info (FileAttribute.TIME_CREATED, FileQueryInfoFlags.NONE);
+                if (info.has_attribute (FileAttribute.TIME_CREATED))
+                    return (int64) info.get_attribute_uint64 (FileAttribute.TIME_CREATED);
+            } catch (Error err) {
+            }
+            return fallback;
+        }
+
         /* The store title, or else the snap name. */
         private Package to_package (Entry e, Json.Object? catalog = null) {
             var info = e.local ?? catalog ?? e.store;
             var store = e.newer ?? catalog ?? e.store;
             var pkg = new Package (new PackageRef (id, e.name), source, e.name);
+            pkg.source_key = id;
             var title = str (info, "title");
             if (title == "" && store != null) title = str (store, "title");
             pkg.name = title != "" ? title : e.name;
@@ -119,10 +144,12 @@ namespace SolusSM.Snap {
                 // snapd only knows when the current revision was installed: the last update.
                 var when = new DateTime.from_iso8601 (str (e.local, "install-date"), new TimeZone.utc ());
                 if (when != null) pkg.updated_at = when.to_unix ();
+                pkg.installed_at = first_installed (e.name, pkg.updated_at);
                 pkg.icon_path = local_icon (e.name);
                 if (e.newer != null) {
                     pkg.state = PackageState.UPDATABLE;
                     pkg.available_version = str (e.newer, "version");
+                    pkg.available_build = str (e.newer, "revision");
                     pkg.download_size = num (e.newer, "download-size");
                 } else {
                     pkg.state = PackageState.INSTALLED;
@@ -391,6 +418,7 @@ namespace SolusSM.Snap {
         internal async void remove_revision (Json.Object rev, ProgressSink sink, Cancellable? c) throws Error {
             var name = str (rev, "name");
             var p = new Package (new PackageRef (id, name), source, name);
+            p.source_key = id;
             yield change (p, "remove", null, sink, c, str (rev, "revision"));
         }
 

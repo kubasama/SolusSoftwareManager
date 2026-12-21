@@ -7,17 +7,11 @@ namespace SolusSM.App {
         private GenericArray<AppGroup> results_found = new GenericArray<AppGroup> ();
 
         public BrowsePage (PageHost host) {
-            base (host, _("Search Solus and Flatpak"), 250);
-            filter.add_kind (SourceKinds.SOLUS, _("Solus repository"));
-#if HAVE_FLATPAK || MOCK_BACKENDS
-            filter.add_kind (SourceKinds.FLATPAK, "Flatpak");
-#endif
-#if HAVE_SNAP || MOCK_BACKENDS
-            filter.add_kind (SourceKinds.SNAP, "Snap");
-#endif
-#if HAVE_THIRD_PARTY || MOCK_BACKENDS
-            filter.add_kind (SourceKinds.THIRD, _("Third Party"));
-#endif
+            base (host, Util.search_hint (host.registry), 250);
+            // In the order of Preferences → Sources. Kinds no backend offers are hidden (MainWindow.offer_sources).
+            foreach (var k in SourceKinds.all ())
+                if (k.in_browse) filter.add_kind (k.key, k.browse_label ());
+            Util.follow_source_order (filter, host.settings);
             add (new Clamp (bar));
 
             states = new Gtk.Stack ();
@@ -107,7 +101,7 @@ namespace SolusSM.App {
             group = g;
             var p = g.primary;
             var installed = g.installed_member ();
-            Util.set_package_icon (icon, g.icon_source (), 40);
+            Util.set_package_icon (icon, g.icon_source (), Util.LIST_ICON_SIZE);
             title.label = g.display_name;
             sum.label = g.summary;
             Util.BadgeSpec[] specs = {};

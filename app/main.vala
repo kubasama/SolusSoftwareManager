@@ -77,7 +77,7 @@ namespace SolusSM.App {
             settings.catalogs_changed.connect (() => settings.apply_catalogs (registry));
 
             var about = new SimpleAction ("about", null);
-            about.activate.connect (() => { if (active_window != null) show_about (active_window); });
+            about.activate.connect (() => { if (active_window != null) show_about (active_window, registry); });
             add_action (about);
 
             var quit = new SimpleAction ("quit", null);

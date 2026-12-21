@@ -11,11 +11,43 @@ namespace SolusSM {
         /* A backend finished its first load, so pages can show its packages before the others are done. */
         public signal void backend_loaded (Backend b);
 
+        /* Called with every registered backend: see when_registered (). */
+        public delegate void BackendHook (Backend b);
+        private GenericArray<BackendHookBox> hooks = new GenericArray<BackendHookBox> ();
+
+        /*
+         * Adds b if its package manager is on this system. Backends are kept in
+         * SourceKind order (system, Flatpak, Snap, firmware), which the Updates
+         * page and notifications follow, whatever order they register in.
+         */
         public void register (Backend b) {
-            if (b.is_available ()) {
-                all_backends.add (b);
-                backends.add (b);
-            }
+            if (!b.is_available ()) return;
+            insert_ordered (all_backends, b);
+            insert_ordered (backends, b);
+            foreach (var h in hooks) h.hook (b);
+        }
+
+        private static void insert_ordered (GenericArray<Backend> list, Backend b) {
+            uint i = 0;
+            while (i < list.length && list[i].source <= b.source) i++;
+            list.insert ((int) i, b);
+        }
+
+        /*
+         * Runs hook for every backend registered so far and every one registered
+         * later, so an extension (the weekly sync notes, Third Party recipes) can
+         * attach to the backend it extends whatever order they register in.
+         */
+        public void when_registered (owned BackendHook hook) {
+            var box = new BackendHookBox ((owned) hook);
+            hooks.add (box);
+            foreach (var b in all_backends) box.hook (b);
+        }
+
+        /* The distribution's own package manager, null if none is registered. */
+        public Backend? system_backend () {
+            foreach (var b in all_backends) if (b.source == SourceKind.SYSTEM) return b;
+            return null;
         }
 
         /* The package in a file the user opened (.flatpak, .flatpakref, .eopkg). */
@@ -54,6 +86,22 @@ namespace SolusSM {
         public Backend[] get_backends (bool all = false) {
             Backend[] r = {};
             foreach (var b in (all ? all_backends : backends)) r += b;
+            return r;
+        }
+
+        /* The source options of all backends, enabled or not, by rank. */
+        public SourceOption[] source_options () {
+            var list = new GenericArray<SourceOption> ();
+            foreach (var b in all_backends) {
+                foreach (var o in b.source_options ()) {
+                    o.backend_id = b.id;
+                    int at = (int) list.length;
+                    while (at > 0 && list[at - 1].rank > o.rank) at--;   // stable: equal ranks keep their order
+                    list.insert (at, o);
+                }
+            }
+            SourceOption[] r = {};
+            foreach (var o in list) r += o;
             return r;
         }
 
@@ -150,6 +198,12 @@ namespace SolusSM {
         public bool can_refresh_silently () {
             foreach (var b in backends) if (!b.can_refresh_silently ()) return false;
             return true;
+        }
+
+        /* The first backend whose package manager is in use, null if none. */
+        public Backend? first_busy () {
+            foreach (var b in backends) if (b.is_busy ()) return b;
+            return null;
         }
 
         public bool any_busy () {
@@ -295,5 +349,11 @@ namespace SolusSM {
         public Backend? provider_of (MaintenanceTask t) {
             return task_provider[t];
         }
+    }
+
+    /* Holds an owned delegate in a GenericArray. */
+    internal class BackendHookBox {
+        public BackendRegistry.BackendHook hook;
+        public BackendHookBox (owned BackendRegistry.BackendHook hook) { this.hook = (owned) hook; }
     }
 }

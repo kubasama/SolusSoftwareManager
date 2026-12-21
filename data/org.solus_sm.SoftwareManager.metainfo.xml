@@ -36,6 +36,13 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0" date="2026-12-21">
+      <description>
+        <p>Backends register themselves and are found by the build on their own. Everything specific to Solus now comes from its backends: the texts, the rows in Preferences → Sources with their warnings and links, the source filters and badges, and the About page. Other distributions can add their own package manager as a folder in backends/, starting from the Example OS backends. Nothing changes in how the app looks or works on Solus.</p>
+        <p>Installed snaps show when they were installed.</p>
+        <p>Update notifications: a rebuilt Flatpak or Snap with the same version number is announced as a new update, installing only some of the updates no longer announces the rest again, and each notification pops up instead of replacing an older one.</p>
+      </description>
+    </release>
     <release version="0.1.4" date="2026-12-19">
       <description>
         <p>Snap installs and updates show one step instead of a new Downloading and Installing step for every task snapd runs, and each task is logged once.</p>

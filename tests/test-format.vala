@@ -26,8 +26,8 @@ int main () {
     p.available_release = 31;
     check (Format.version_change (p) == "1.3-30 → 1.3-31", "release-only change: " + Format.version_change (p));
 
-    p.origin = ORIGIN_THIRD_PARTY;
-    check (Format.origin_label (p) == "third party", "third party label");
+    p.origin = "Solus";
+    check (Format.origin_label (p) == "Solus", "without kinds, the origin");
     // Backends give kinds, the UI the words.
     check (Format.warning (new PlanWarning (WarningKind.DEPENDENCY_TOO_OLD, { "gimp", "babl", "42" }))
            == "gimp needs babl release 42 or newer", "warning with a number");
