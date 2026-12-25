@@ -1,10 +1,10 @@
 # Solus package (ypkg). packaging/release.sh fills in version, release and source
 # (release: the last one published; builds use the next number).
 name       : sol-sm
-version    : 0.2.0
-release    : 6
+version    : 0.3.0
+release    : 7
 source     :
-    - https://github.com/kubasama/SolSoftwareManager/archive/refs/tags/v0.2.0.tar.gz : SHA256
+    - https://github.com/kubasama/SolSoftwareManager/archive/refs/tags/v0.3.0.tar.gz : c17430ddb30c8266a76c2a78b98585d4600c25cf617135ad358a025a11723e13
 homepage   : https://github.com/kubasama/SolSoftwareManager
 license    : GPL-2.0-or-later
 component  : system.utils
