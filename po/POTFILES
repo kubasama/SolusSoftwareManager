@@ -27,10 +27,12 @@ backends/eopkg/maintenance-tasks.vala
 backends/firmware/fwupd-backend.vala
 backends/flatpak/flatpak-backend.vala
 backends/snap/snap-backend.vala
-backends/sync-notes/sync-notes.vala
-backends/third-party/recipes.vala
+notes/sync-notes/sync-notes.vala
+backends/eopkg/third-party/recipes.vala
 lib/backend.vala
 lib/maintenance.vala
 lib/registry.vala
 lib/sources.vala
 lib/transaction.vala
+backends/snap/change-progress.vala
+app/power.vala

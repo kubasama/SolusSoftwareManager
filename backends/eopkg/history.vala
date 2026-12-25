@@ -14,7 +14,7 @@
  * Rolling back is eopkg takeback to the operation before. It needs the older
  * packages from the cache or the mirror.
  */
-namespace SolusSM.Eopkg {
+namespace SolSM.Eopkg {
 
     public class HistoryReader : Object {
         private string dir;

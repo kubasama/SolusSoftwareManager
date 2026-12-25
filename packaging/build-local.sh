@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the Solus package from this source tree, with no tag or GitHub needed.
 #
-#   packaging/build-local.sh     -> packaging/solus-sm-<version>-<release>-1-x86_64.eopkg
+#   packaging/build-local.sh     -> packaging/sol-sm-<version>-<release>-1-x86_64.eopkg
 #
 # The release number is the one the next real release would get (package.yml's + 1).
 # Packager details come from ~/.config/solus/packager.
@@ -29,7 +29,7 @@ command -v fakeroot >/dev/null || { echo "fakeroot is not installed: sudo eopkg 
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
 # Source archive of the tree as it is now, laid out like GitHub's tag archive.
-name="SolusSoftwareManager-$version"
+name="SolSoftwareManager-$version"
 tarball="$tmp/$name.tar.gz"
 tar -czf "$tarball" --transform "s,^\.,$name," \
     --exclude='./build*' --exclude='./.git' --exclude='__pycache__' \
@@ -38,8 +38,8 @@ sha=$(sha256sum "$tarball" | cut -d' ' -f1)
 
 # ypkg caches sources by file name (~/YPKG/sources), so each archive gets a
 # name of its own (the URI fragment), and older local ones are dropped.
-cached="solus-sm-local-${sha:0:12}.tar.gz"
-rm -f ~/YPKG/sources/solus-sm-local-*.tar.gz
+cached="sol-sm-local-${sha:0:12}.tar.gz"
+rm -f ~/YPKG/sources/sol-sm-local-*.tar.gz
 
 # package.yml with that archive as its source.
 mkdir "$tmp/pkg"
@@ -66,4 +66,4 @@ PY
 "${deps[@]}" "$tmp/pkg/package.yml" || true
 (cd "$tmp/pkg" && fakeroot "${build[@]}" -D "$src/packaging" package.yml)
 
-ls -1 "$src"/packaging/solus-sm-"$version"-"$release"-*.eopkg
+ls -1 "$src"/packaging/sol-sm-"$version"-"$release"-*.eopkg

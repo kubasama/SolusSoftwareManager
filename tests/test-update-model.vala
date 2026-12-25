@@ -1,8 +1,8 @@
 /* Update grouping and selection. */
-using SolusSM;
-using SolusSM.App;
-using SolusSM.Test;
-using SolusSM.Mock;
+using SolSM;
+using SolSM.App;
+using SolSM.Test;
+using SolSM.Mock;
 
 void test_solus_all_or_none () {
     var ups = new GenericArray<Package> ();
@@ -105,8 +105,46 @@ void test_runtime_key () {
     check (UpdateGroup.runtime_key (flatpak_runtime ("org.kde.Platform/x86_64/6.9")) == "org.kde.Platform/x86_64/6.9", "runtime key");
 }
 
+class SomeNotes : Object, NotesProvider {
+    public string id { get { return "some"; } }
+    public string title { get { return "Some"; } }
+    public string description { get { return ""; } }
+    public NotesTiming when;
+    public string[] groups;
+    public SomeNotes (NotesTiming when, string[] groups = {}) { this.when = when; this.groups = groups; }
+    public bool is_available () { return true; }
+    public NotesTiming timing () { return when; }
+    public string[] updates_of () { return groups; }
+    public async Notes? fetch_notes (Cancellable? c = null) { return null; }
+}
+
+void test_which_notes () {
+    var reg = new BackendRegistry ();
+    reg.register (flatpak_backend ());
+    reg.register (solus_backend ());
+    var ups = new GenericArray<Package> ();
+    var none = new UpdateModel (ups, demo_groups ());
+    ups.add (flatpak_app ("org.gimp.GIMP", "GIMP", "org.gnome.Platform/x86_64/49"));
+    var flatpak = new UpdateModel (ups, demo_groups ());
+    ups.add (solus_update ("firefox"));
+    var both = new UpdateModel (ups, demo_groups ());
+
+    var always = new SomeNotes (NotesTiming.ALWAYS);
+    check (none.wants_notes (always, reg) && both.wants_notes (always, reg), "notes: always");
+    var system = new SomeNotes (NotesTiming.WITH_SYSTEM_UPDATES);
+    check (!none.wants_notes (system, reg) && !flatpak.wants_notes (system, reg) && both.wants_notes (system, reg),
+           "notes: with the system's updates");
+    var one = new SomeNotes (NotesTiming.WITH_UPDATES_OF, { "mock-flatpak" });
+    check (!none.wants_notes (one, reg) && flatpak.wants_notes (one, reg), "notes: with one backend's updates");
+    var absent = new SomeNotes (NotesTiming.WITH_UPDATES_OF, { "aur" });
+    check (!both.wants_notes (absent, reg), "notes: about a backend that isn't there");
+    var either = new SomeNotes (NotesTiming.WITH_UPDATES_OF, { "aur", "mock-solus" });
+    check (!flatpak.wants_notes (either, reg) && both.wants_notes (either, reg), "notes: any of several");
+}
+
 int main () {
     test_solus_all_or_none ();
+    test_which_notes ();
     test_flatpak_runtimes_follow_apps ();
     test_runtimes_only ();
     test_third_party_and_mixed ();

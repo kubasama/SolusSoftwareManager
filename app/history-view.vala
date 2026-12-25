@@ -2,7 +2,7 @@
  * The update history page. A list of operations by day, newest first, and
  * an entry view with the changes of one operation and Roll Back.
  */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public class HistoryView : Gtk.Box {
         private unowned PageHost host;
@@ -37,6 +37,7 @@ namespace SolusSM.App {
             inner.add (title);
             title.margin_bottom = 8;
             list_scroll = new Gtk.ScrolledWindow (null, null);
+            Glide.add_to (list_scroll);
             list_scroll.hscrollbar_policy = Gtk.PolicyType.NEVER;
             // The whole history in one list, like Installed and Browse.
             list = new VirtualList (list_scroll, (i) => new OperationRow (all[i]));
@@ -60,6 +61,7 @@ namespace SolusSM.App {
             entry_box.margin = 18;
             entry_box.margin_top = 6;
             entry_scroll = new Gtk.ScrolledWindow (null, null);
+            Glide.add_to (entry_scroll);
             entry_scroll.hscrollbar_policy = Gtk.PolicyType.NEVER;
             entry_scroll.add (new Clamp (entry_box));
             stack.add_named (entry_scroll, "entry");

@@ -1,5 +1,5 @@
 /* The details page of one package. */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public class DetailsView : Gtk.Box {
         private unowned PageHost host;
@@ -78,12 +78,12 @@ namespace SolusSM.App {
                     add_fact (grid, ref row, _("Last updated"), Format.date (p.updated_at));
             }
             if (d.license != null && d.license != "") add_fact (grid, ref row, _("License"), d.license);
-            foreach (var f in d.facts) add_fact (grid, ref row, Format.fact_label (f.kind), Format.fact_value (f));
+            foreach (var f in d.facts) add_fact (grid, ref row, Format.fact_label (f), Format.fact_value (f));
             if (d.homepage != null) {
                 grid.attach (Util.dim_label (_("Website")), 0, row);
                 // A label rather than a LinkButton, whose padding breaks the alignment.
                 var link = new Gtk.Label (null);
-                link.set_markup ("<a href=\"%s\">%s</a>".printf (Markup.escape_text (d.homepage), Markup.escape_text (d.homepage)));
+                link.set_markup (web_link (d.homepage));
                 link.xalign = 0;
                 link.ellipsize = Pango.EllipsizeMode.MIDDLE;
                 link.tooltip_text = d.homepage;
@@ -121,6 +121,9 @@ namespace SolusSM.App {
 
         private string version_text (Package p) {
             if (p.state == PackageState.UPDATABLE) return Format.version_change (p);
+            // An opened file of an installed package.
+            if (p.file_build == FileBuild.NEWER || p.file_build == FileBuild.OLDER)
+                return Format.version_change (p);
             return p.installed_version ?? p.available_version ?? "";
         }
 
@@ -150,9 +153,11 @@ namespace SolusSM.App {
             var owner = host.registry.get_backend (p.pkg_ref.backend_id);
 
             if (p.state == PackageState.AVAILABLE) {
-                var b = new Gtk.Button.with_label (_("Install"));
+                bool newer = p.file_build == FileBuild.NEWER;
+                var b = new Gtk.Button.with_label (Format.install_label (p));
                 b.get_style_context ().add_class ("suggested-action");
-                b.clicked.connect (() => host.apply.begin ({ new PackageAction (ActionKind.INSTALL, p.pkg_ref) }, Operation.INSTALL));
+                b.clicked.connect (() => host.apply.begin ({ new PackageAction (ActionKind.INSTALL, p.pkg_ref) },
+                                                           newer ? Operation.UPDATE : Operation.INSTALL));
                 if (host.install_blocked (p)) {
                     // Installing now would pull in part of the pending updates.
                     b.sensitive = false;
@@ -161,13 +166,7 @@ namespace SolusSM.App {
                 }
                 box.add (b);
             } else {
-                var app = Util.launcher (p);
-                if (app != null) {
-                    var o = new Gtk.Button.with_label (_("Open"));
-                    o.tooltip_text = _("Open %s").printf (app.get_display_name ());
-                    o.clicked.connect (() => Util.open_app (app, o));
-                    box.add (o);
-                }
+                add_open_button.begin (box, p);
                 if (p.state == PackageState.UPDATABLE && p.update_group == null && owner.updates_all_or_nothing ()) {
                     // These can only be updated together, from the Updates page.
                     note = _("Updates with the rest of %s").printf (owner.short_name ());
@@ -195,6 +194,23 @@ namespace SolusSM.App {
                 outer.add (l);
             }
             return outer;
+        }
+
+        /* Off the main loop, as GLib searches PATH, which may be on a slow disk. */
+        private async void add_open_button (Gtk.Box box, Package p) {
+            DesktopAppInfo? app = null;
+            bool gone = false;
+            box.destroy.connect (() => gone = true);
+            try {
+                app = yield Async.run<DesktopAppInfo?> (() => Util.launcher (p));
+            } catch (Error e) {}   // it throws nothing
+            if (app == null || gone) return;   // gone: another page is shown
+            var o = new Gtk.Button.with_label (_("Open"));
+            o.tooltip_text = _("Open %s").printf (app.get_display_name ());
+            o.clicked.connect (() => Util.open_app (app, o));
+            box.add (o);
+            box.reorder_child (o, 0);
+            o.show ();
         }
     }
 
@@ -280,7 +296,7 @@ namespace SolusSM.App {
         }
 
         private async void load (int i) {
-            var pb = yield Images.load (urls[i], 1600, cancel);
+            var pb = yield Images.load (urls[i], 1600);
             if (cancel.is_cancelled ()) return;
             var old = stack.get_child_by_name (i.to_string ());
             Gtk.Widget w;

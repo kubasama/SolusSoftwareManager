@@ -6,7 +6,7 @@
  * UI can ask for confirmation, then execute() runs it. Backends report
  * progress through a ProgressSink and never touch the UI.
  */
-namespace SolusSM {
+namespace SolSM {
 
     /* One user request, before resolution. */
     public class PackageAction : Object {
@@ -200,15 +200,21 @@ namespace SolusSM {
         public AboutLine (string text, string url = "") { Object (text: text, url: url); }
     }
 
+    /*
+     * Something to know before using a backend, shown as an orange bar above
+     * the pages until it's closed or no longer returned.
+     */
+    public class Notice : Object {
+        public string text { get; construct; }
+        public Notice (string text) { Object (text: text); }
+    }
+
     public interface Backend : Object {
         public abstract string     id           { get; }  // "eopkg"
-        public abstract string     display_name { get; }  // "Solus repository"
+        public abstract string     display_name { get; }  // "Ubuntu repositories"
         public abstract SourceKind source       { get; }
 
-        /* Only one transaction may run at a time system-wide (eopkg). */
-        public abstract bool exclusive { get; }
-
-        /* False if the package manager isn't installed. */
+        /* False if the package manager isn't installed. Asked once, when it registers. */
         public abstract bool is_available ();
 
         /* Loads or reloads the package indexes. */
@@ -237,8 +243,6 @@ namespace SolusSM {
         public virtual bool can_remove () { return true; }
         /* Whether it can be switched off in Preferences. */
         public virtual bool can_be_disabled () { return true; }
-        /* Notes shown above this backend's updates. */
-        public virtual UpdateNotesProvider? update_notes () { return null; }
         /* A line under the group header on the Updates page, "" for none. */
         public virtual string updates_note () { return ""; }
 
@@ -283,12 +287,13 @@ namespace SolusSM {
          */
         /* Lines for the About page: credits, links, disclaimers. */
         public virtual AboutLine[] about_lines () { return {}; }
-        /* Placeholder of the Browse search box, "" for the generic one. */
-        public virtual string search_hint () { return ""; }
         /* The command line tool behind it, for badges: "eopkg". */
         public virtual string tool_name () { return short_name (); }
-        /* Why a package is marked obsolete: "Solus has retired this package." */
+        /* Why a package is marked obsolete: "Ubuntu has retired this package." */
         public virtual string obsolete_note () { return _("No longer offered by its source."); }
+
+        /* Asked at start and after every reload. Never throws. */
+        public virtual async Notice[] notices () { return {}; }
 
         /* Whether another process is using the package manager right now. */
         public virtual bool is_busy () { return false; }

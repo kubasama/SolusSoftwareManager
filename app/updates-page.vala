@@ -1,10 +1,14 @@
 /* The Updates page, grouped by source. Flatpak runtimes are shown as one row. */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public class UpdatesPage : Gtk.Box {
         private unowned PageHost host;
         private Gtk.Stack states;
-        private Gtk.Box list_box;
+        private Gtk.Box list_box;        // the notes, then the groups
+        private Gtk.Box groups_box;
+        private Gtk.Box empty_box;       // the notes, then "Everything is up to date"
+        private Gtk.Box notes_box;       // in one of the two, see place_notes
+        private Gtk.Box? notes_page = null;
         private Gtk.Label summary;
         private Gtk.Button update_button;
         private Gtk.ActionBar action_bar;
@@ -47,13 +51,26 @@ namespace SolusSM.App {
             empty_sub.max_width_chars = 50;
             empty.add (empty_sub);
             empty.add (check_again);
-            states.add_named (empty, "empty");
+            empty.vexpand = true;
+            empty_box = new TextBox ();
+            empty_box.margin = 18;
+            empty_box.margin_top = 6;
+            empty_box.add (empty);
+            var empty_sw = new Gtk.ScrolledWindow (null, null);
+            Glide.add_to (empty_sw);
+            empty_sw.hscrollbar_policy = Gtk.PolicyType.NEVER;
+            empty_sw.add (new Clamp (empty_box));
+            states.add_named (empty_sw, "empty");
             states.add_named (new Gtk.Box (Gtk.Orientation.VERTICAL, 0), "blank");
 
-            list_box = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
+            list_box = new TextBox ();
             list_box.margin = 18;
             list_box.margin_top = 6;
+            groups_box = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
+            list_box.add (groups_box);
+            notes_box = new TextBox ();
             var sw = new Gtk.ScrolledWindow (null, null);
+            Glide.add_to (sw);
             sw.hscrollbar_policy = Gtk.PolicyType.NEVER;
             sw.add (new Clamp (list_box));
             states.add_named (sw, "list");
@@ -82,6 +99,7 @@ namespace SolusSM.App {
             bar_revealer.transition_type = Gtk.RevealerTransitionType.SLIDE_UP;
             bar_revealer.add (action_bar);
             add (bar_revealer);
+            host.settings.notes_changed.connect (() => { if (model != null && live) add_notes (); });
         }
 
         /* Shown at startup until the data is loaded. */
@@ -112,7 +130,6 @@ namespace SolusSM.App {
             return pending.contains (backend_id) ? pending.lookup (backend_id) : 0;
         }
 
-        /* The distribution's group. The weekly sync post goes above it. */
         /* The busy bar belongs to the window. This only changes the empty state. */
         public void set_checking (bool on) {
             checking = on;
@@ -154,14 +171,14 @@ namespace SolusSM.App {
 
         private void show_updates (GenericArray<Package> updates, bool live) {
             this.live = live;
-            foreach (var c in list_box.get_children ()) c.destroy ();
+            foreach (var c in groups_box.get_children ()) c.destroy ();
             cols = new RowColumns ();
             model = new UpdateModel (updates, host.registry.update_groups ());
             model.changed.connect (update_summary);
 
-            foreach (var g in model.groups) list_box.add (new UpdateSection (g, cols, host));
-            list_box.show_all ();
-            if (live && host.settings.show_sync_notes) add_notes.begin ();
+            foreach (var g in model.groups) groups_box.add (new UpdateSection (g, cols, host));
+            groups_box.show_all ();
+            if (live) add_notes ();
 
             count_changed (model.count ());
             pending.remove_all ();
@@ -178,30 +195,50 @@ namespace SolusSM.App {
                 states.visible_child_name = "empty";
                 update_empty ();
                 bar_revealer.reveal_child = false;
+                place_notes (empty_box);
             } else {
                 states.visible_child_name = "list";
+                place_notes (list_box);
                 bar_revealer.reveal_child = true;
                 update_summary ();
             }
         }
 
-        /* Notes from the first group whose backend has them, above the list. */
+        /* The notes go above what the page shows: the list, or that there are no updates. */
+        private void place_notes (Gtk.Box page) {
+            if (notes_page != page) {
+                if (notes_page != null) notes_page.remove (notes_box);
+                notes_page = page;
+                page.pack_start (notes_box, false, false, 0);
+                page.reorder_child (notes_box, 0);
+            }
+            notes_box.show ();
+        }
+
         private int notes_gen = 0;
 
-        private async void add_notes () {
-            int gen = ++notes_gen;
-            UpdateNotesProvider? provider = null;
-            foreach (var g in model.groups) {
-                var b = host.registry.get_backend (g.id);
-                if (b != null && (provider = b.update_notes ()) != null) break;
+        /* A card for each provider that is switched on and has something to say now, in the order they registered. */
+        private void add_notes () {
+            notes_gen++;
+            foreach (var c in notes_box.get_children ()) c.destroy ();
+            foreach (var n in host.registry.notes_providers ()) {
+                if (!host.settings.notes_enabled (n.id)) continue;
+                if (!model.wants_notes (n, host.registry)) continue;
+                add_card.begin (n, new_place (), notes_gen);
             }
-            if (provider == null) return;
+        }
+
+        private Gtk.Box new_place () {
+            var place = new TextBox ();
+            notes_box.add (place);
+            return place;
+        }
+
+        private async void add_card (NotesProvider provider, Gtk.Box place, int gen) {
             var notes = yield provider.fetch_notes ();
-            if (gen != notes_gen || notes == null) return;   // none, or the page was rebuilt
-            var card = new NotesCard (notes);
-            list_box.pack_start (card, false, false, 0);
-            list_box.reorder_child (card, 0);
-            card.show_all ();
+            if (gen != notes_gen || notes == null) return;   // the page was rebuilt, or there are none
+            place.add (new NotesCard (notes));
+            place.show_all ();
         }
 
         private void update_summary () {
@@ -226,6 +263,30 @@ namespace SolusSM.App {
             summary.label = text;
             update_button.sensitive = live && sel.length > 0;
             update_button.label = model.all_selected () ? _("Update All") : _("Update");
+        }
+
+        /* Notes from the network come after the page is drawn. True if they get the height they need. */
+        public async bool smoke_late_notes () {
+            notes_gen++;
+            // A new box, as GTK decides at the first measuring.
+            notes_page.remove (notes_box);
+            notes_page = null;
+            notes_box = new TextBox ();
+            place_notes (list_box);
+            var place = new_place ();
+            Timeout.add (300, smoke_late_notes.callback); yield;
+            var n = new Notes ();
+            n.title = "Late";
+            n.excerpt = string.nfill (60, 'x').replace ("x", "wrapped text ");
+            var card = new NotesCard (n);
+            place.add (card);
+            place.show_all ();
+            Timeout.add (300, smoke_late_notes.callback); yield;
+            int needs, nat;
+            card.get_preferred_height_for_width (card.get_allocated_width (), out needs, out nat);
+            bool fits = card.get_mapped () && notes_box.get_allocated_height () >= needs;
+            add_notes ();
+            return fits;
         }
 
         public PackageAction[] smoke_actions () {
@@ -451,12 +512,12 @@ namespace SolusSM.App {
     }
 }
 
-namespace SolusSM.App {
+namespace SolSM.App {
     /* Update notes: an excerpt that expands, and a link. */
     public class NotesCard : Gtk.Box {
         private bool expanded = false;
 
-        public NotesCard (UpdateNotes n) {
+        public NotesCard (Notes n) {
             Object (orientation: Gtk.Orientation.VERTICAL, spacing: 0);
             var frame = new Gtk.Frame (null);
             frame.get_style_context ().add_class ("sm-list");

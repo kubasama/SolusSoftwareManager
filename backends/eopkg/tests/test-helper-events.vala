@@ -1,6 +1,6 @@
 /* Maps the helper's JSON events to ProgressSink calls, including parallel downloads. */
-using SolusSM;
-using SolusSM.Test;
+using SolSM;
+using SolSM.Test;
 
 class RecordingSink : Object, ProgressSink {
     public GenericArray<string> calls = new GenericArray<string> ();

@@ -1,5 +1,5 @@
 /* Assertions shared by the tests. */
-namespace SolusSM.Test {
+namespace SolSM.Test {
     public int failures = 0;
 
     public void check (bool ok, string what) {

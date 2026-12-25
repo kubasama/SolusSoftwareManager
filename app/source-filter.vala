@@ -1,5 +1,5 @@
 /* The sources menu of Browse and Installed, with a checkbox per kind of source and extra toggles. */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public class SourceFilter : Gtk.MenuButton {
         private HashTable<string, Gtk.CheckButton> kinds = new HashTable<string, Gtk.CheckButton> (str_hash, str_equal);

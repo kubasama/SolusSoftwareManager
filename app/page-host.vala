@@ -2,7 +2,7 @@
  * What the pages and dialogs may ask of the window. They get this instead
  * of the window itself, so they can't reach into its widgets or each other.
  */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public interface PageHost : Object {
         public abstract BackendRegistry registry { get; }

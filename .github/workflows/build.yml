@@ -1,0 +1,31 @@
+# Builds and tests every push to main and every pull request, on a system that isn't Solus.
+# Nothing here needs eopkg: its tests bring a fake one, and the one on the real eopkg is skipped.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:   # a button on the Actions page
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install what the build needs
+        run: sudo tools/ci-packages.sh
+      - name: Full (all modules)
+        run: |
+          meson setup build -Dexamples=true
+          ninja -C build
+          meson test -C build --print-errorlogs -t 3
+      - name: Core (no Solus modules)
+        run: |
+          meson setup core -Deopkg=disabled -Dsync_notes=disabled -Dexamples=true
+          ninja -C core
+          meson test -C core --print-errorlogs -t 3

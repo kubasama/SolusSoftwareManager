@@ -6,7 +6,7 @@
  *   var list = yield Async.run<GenericArray<Thing>> (() => parse (path));
  *   yield Async.exec (() => installation.add_remote (r, false, null));
  */
-namespace SolusSM.Async {
+namespace SolSM.Async {
 
     public delegate T Work<T> () throws Error;
     public delegate void VoidWork () throws Error;

@@ -3,9 +3,12 @@
  *   test-plan <fixture-root> <helper-path> <fake-pisi-dir>
  * Execution runs twice, with --pretend and against the fake eopkg in tests/fake-pisi.
  */
-using SolusSM;
+using SolSM;
 
 int failures = 0;
+
+[CCode (cname = "flock", cheader_filename = "sys/file.h")]
+extern int hold (int fd, int op);
 
 void check (bool ok, string what) {
     print ("  %s %s\n", ok ? "ok  " : "FAIL", what);
@@ -57,12 +60,15 @@ async void run_tests (string root, string helper, string fake) {
         var p = yield be.plan ({ act (ActionKind.UPGRADE, "firefox") });
         check (names (p.to_upgrade) == "filler-pkg-2,firefox",
                "upgrade firefox pulls filler-pkg-2 (releaseFrom=2): " + names (p.to_upgrade));
-        check (p.to_install.length == 0 && p.to_remove.length == 0, "nothing else");
-        check (p.download_size == 96639202 + 1000, ("download size %" + uint64.FORMAT).printf (p.download_size));
+        check (names (p.to_remove) == "oldlib", "and the removal of the retired package: " + names (p.to_remove));
+        check (p.unneeded.length == 0, "no leftovers offered with an update, whose new packages may need them: " + names (p.unneeded));
+        check (names (p.to_install) == "base-extra,oldlib-ng", "its new name and the missing base package: " + names (p.to_install));
+        check (p.download_size == 96639202 + 1000 + 500, ("download size %" + uint64.FORMAT).printf (p.download_size));
         check (!p.needs_reboot, "no reboot");
 
         p = yield be.plan ({ act (ActionKind.INSTALL, "newapp") });
-        check (names (p.to_install) == "newapp,newlib", "install newapp adds newlib: " + names (p.to_install));
+        check (names (p.to_install) == "base-extra,newapp,newlib", "install newapp adds newlib: " + names (p.to_install));
+        check (p.to_remove.length == 0, "installing removes nothing");
         check (p.disk_delta > 0, "disk grows");
 
         p = yield be.plan ({ act (ActionKind.REMOVE, "libchain") });
@@ -84,8 +90,8 @@ async void run_tests (string root, string helper, string fake) {
         p = yield be.plan ({ act (ActionKind.UPGRADE, "google-chrome-stable") });
         check (names (p.to_upgrade) == "google-chrome-stable" && p.download_size_unknown,
                "3rd-party update is planned: " + names (p.to_upgrade));
-        check (names (p.to_install) == "python-eopkg", "python-eopkg installed to build it: " + names (p.to_install));
-        var tool = Path.build_filename (Environment.get_tmp_dir (), "solus-sm-eopkg-py-%d".printf (Posix.getpid ()));
+        check (names (p.to_install) == "base-extra,python-eopkg", "python-eopkg installed to build it, with what eopkg adds: " + names (p.to_install));
+        var tool = Path.build_filename (Environment.get_tmp_dir (), "sol-sm-eopkg-py-%d".printf (Posix.getpid ()));
         FileUtils.set_contents (tool, "");
         be.build_tool = tool;
         p = yield be.plan ({ act (ActionKind.UPGRADE, "google-chrome-stable") });
@@ -125,9 +131,31 @@ async void run_tests (string root, string helper, string fake) {
         check (det.description == "slack-desktop description." && det.homepage == "https://example.com/slack-desktop",
                "recipe details");
         p = yield be.plan ({ act (ActionKind.INSTALL, "slack-desktop") });
-        check (names (p.to_install) == "python-eopkg,slack-desktop", "install builds it: " + names (p.to_install));
+        check (names (p.to_install) == "base-extra,newlib,python-eopkg,slack-desktop", "install builds it, with what building needs: " + names (p.to_install));
         be.set_catalog_enabled ("3rd-party", true);
         be.build_tool = null;
+
+        // eopkg's blacklist: names, or components if no package to update has that name.
+        var listed = Path.build_filename (root, "etc", "eopkg", "blacklist");
+        DirUtils.create_with_parents (Path.get_dirname (listed), 0755);
+        int all = (yield be.list_updates ()).length;
+        foreach (var t in new string[] { "# firefox\n\n", "firefox\n", "fire*\n", "network.web\n", "nothing\n" }) {
+            FileUtils.set_contents (listed, t);
+            yield be.load ();
+            var left = yield be.list_updates ();
+            bool there = false;
+            foreach (var u in left) there |= u.name == "firefox";
+            bool off = t.has_prefix ("fire") || t.has_prefix ("network");
+            check (there == !off && (off ? left.length < all : left.length == all),
+                   "blacklist \"%s\": %u of %d updates".printf (t.strip (), left.length, all));
+        }
+        FileUtils.remove (listed);
+        yield be.load ();
+
+        try {
+            yield be.add_source ("Solus", "https://example.org/eopkg-index.xml", new RecordingSink ());
+            check (false, "a repository name that is taken");
+        } catch (BackendError.FAILED e) { check ("Solus" in e.message, "a repository name that is taken"); }
 
         p = yield be.plan ({ act (ActionKind.UPGRADE, "my-budgie-tool") });
         check (p.is_empty () && p.warnings.length == 1, "local build: no upgrade, warns");
@@ -143,7 +171,7 @@ async void run_tests (string root, string helper, string fake) {
     }
 
     print ("package file\n");
-    var dir = Path.build_filename (Environment.get_tmp_dir (), "solus-sm-eopkg-file-%d".printf (Posix.getpid ()));
+    var dir = Path.build_filename (Environment.get_tmp_dir (), "sol-sm-eopkg-file-%d".printf (Posix.getpid ()));
     var file = Path.build_filename (dir, "hello-3.0-7-1-x86_64.eopkg");
     try {
         DirUtils.create_with_parents (dir, 0755);
@@ -164,13 +192,33 @@ async void run_tests (string root, string helper, string fake) {
         var det = yield be.get_details (pkg.pkg_ref);
         check (det.package.summary == "Hello from a file", "details from the file");
         var p = yield be.plan ({ new PackageAction (ActionKind.INSTALL, pkg.pkg_ref) });
-        check (names (p.to_install) == "hello,newlib", "file plus missing dependency: " + names (p.to_install));
+        check (names (p.to_install) == "base-extra,hello,newlib", "file, missing dependency, and what eopkg adds then: " + names (p.to_install));
         bool from_file = false, unavailable = false;
         foreach (var w in p.warnings) {
             from_file |= w.kind == WarningKind.FROM_FILE;
             unavailable |= w.kind == WarningKind.DEPENDENCY_UNAVAILABLE && w.arg (1) == "no-such-lib";
         }
         check (from_file && unavailable, "warns: from a file, dependency no repo has");
+        // A file of a package that is installed.
+        var ff = yield be.get_details (new PackageRef ("eopkg", "firefox"));
+        var v = ff.package.installed_version;
+        int rel = ff.package.installed_release;
+        foreach (int step in new int[] { 1, 0, -1 }) {
+            var other = Path.build_filename (dir, "firefox-%s-%d-1-x86_64.eopkg".printf (v, rel + step));
+            var m = """<PISI><Package><Name>firefox</Name><Summary xml:lang="en">s</Summary><InstalledSize>5</InstalledSize>
+                <History><Update release="%d"><Date>2026-12-01</Date><Version>%s</Version></Update></History>
+                </Package></PISI>""".printf (rel + step, v);
+            Process.spawn_sync (null, { "python3", "-I", "-c",
+                "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], 'w'); z.writestr('metadata.xml', sys.argv[2]); z.writestr('files.xml', '<Files>another build</Files>')",
+                other, m }, null, SpawnFlags.SEARCH_PATH, null);
+            var fp = yield be.open_file (File.new_for_path (other));
+            check (fp.state == PackageState.AVAILABLE && fp.installed_version == v && fp.installed_release == rel
+                   && fp.available_release == rel + step, "file of an installed package, release %+d".printf (step));
+            var fplan = yield be.plan ({ new PackageAction (ActionKind.INSTALL, fp.pkg_ref) });
+            check (names (fplan.to_upgrade) == "firefox" && fplan.to_install.length == 0 && fplan.disk_delta < 0,
+                   "shown as a change of it, with its size: %s %s".printf (names (fplan.to_upgrade), fplan.disk_delta.to_string ()));
+            FileUtils.remove (other);
+        }
         try {
             yield be.open_file (File.new_for_path ("/etc/hostname.eopkg"));
             check (false, "not a package rejected");
@@ -191,8 +239,8 @@ async void run_tests (string root, string helper, string fake) {
     } catch (Error e) { check (false, "combined plan: " + e.message); return; }
 
     print ("execute --pretend\n");
-    Environment.set_variable ("SOLUS_SM_HELPER", helper, true);
-    Environment.set_variable ("SOLUS_SM_PRETEND", "1", true);
+    Environment.set_variable ("SOL_SM_HELPER", helper, true);
+    Environment.set_variable ("SOL_SM_PRETEND", "1", true);
     var sink = new RecordingSink ();
     try {
         yield be.execute (combined, sink);
@@ -207,7 +255,7 @@ async void run_tests (string root, string helper, string fake) {
         foreach (var l in sink.logs) print ("      %s\n", l);
     }
 
-    var tool = Path.build_filename (Environment.get_tmp_dir (), "solus-sm-eopkg-py-%d".printf (Posix.getpid ()));
+    var tool = Path.build_filename (Environment.get_tmp_dir (), "sol-sm-eopkg-py-%d".printf (Posix.getpid ()));
     try {
         FileUtils.set_contents (tool, "");
         be.build_tool = tool;
@@ -224,13 +272,14 @@ async void run_tests (string root, string helper, string fake) {
     FileUtils.remove (tool);
     be.build_tool = null;
     try { yield be.load (); } catch (Error e) {}
-    Environment.unset_variable ("SOLUS_SM_PRETEND");
+    Environment.unset_variable ("SOL_SM_PRETEND");
 
     print ("execute against fake eopkg\n");
-    var log = Path.build_filename (Environment.get_tmp_dir (), "solus-sm-fake-pisi-%d.log".printf (Posix.getpid ()));
+    var log = Path.build_filename (Environment.get_tmp_dir (), "sol-sm-fake-pisi-%d.log".printf (Posix.getpid ()));
     FileUtils.remove (log);
-    Environment.set_variable ("SOLUS_SM_HELPER_DIRECT", "1", true);
-    Environment.set_variable ("SOLUS_SM_HELPER_TEST", "1", true);
+    Environment.set_variable ("SOL_SM_HELPER_DIRECT", "1", true);
+    Environment.set_variable ("SOL_SM_HELPER_TEST", "1", true);
+    Environment.set_variable ("SOL_SM_UNFINISHED", root + "/unfinished", true);
     Environment.set_variable ("PYTHONPATH", fake, true);
     Environment.set_variable ("FAKE_PISI_LOG", log, true);
     sink = new RecordingSink ();
@@ -278,6 +327,56 @@ async void run_tests (string root, string helper, string fake) {
         Environment.unset_variable ("FAKE_PISI_BROKEN");
     }
 
+    print ("more than planned\n");
+    try {
+        var p = yield be.plan ({ act (ActionKind.UPGRADE, "firefox") });
+        Environment.set_variable ("FAKE_PISI_CONFLICTS", "mesalib", true);
+        Environment.set_variable ("FAKE_PISI_NEEDS", "surprise", true);
+        FileUtils.remove (log);
+        try {
+            yield be.execute (p, new RecordingSink ());
+            check (false, "eopkg wants more -> PLAN_CHANGED");
+        } catch (BackendError.PLAN_CHANGED e) {
+            check (!FileUtils.test (log, FileTest.EXISTS), "eopkg wants more -> PLAN_CHANGED, nothing ran");
+        }
+        check ("mesalib" in names (p.to_remove) && "surprise" in names (p.to_install), "the plan has it now");
+        check (p.warnings[p.warnings.length - 1].kind == WarningKind.ALSO_NEEDED, "and says so");
+        yield be.execute (p, new RecordingSink ());
+        check (FileUtils.test (log, FileTest.EXISTS), "confirmed again: runs");
+    } catch (Error e) {
+        check (false, "more than planned: " + e.message);
+    }
+    Environment.unset_variable ("FAKE_PISI_CONFLICTS");
+    Environment.unset_variable ("FAKE_PISI_NEEDS");
+    Environment.set_variable ("FAKE_PISI_VERSION", "7.0.0", true);
+    try {
+        yield be.execute (yield be.plan ({ act (ActionKind.UPGRADE, "firefox") }), new RecordingSink ());
+        check (false, "unknown eopkg -> UNSURE");
+    } catch (BackendError.UNSURE e) {
+        check ("7.0.0" in e.message, "unknown eopkg -> UNSURE");
+    } catch (Error e) {
+        check (false, "unknown eopkg: wrong error " + e.message);
+    }
+    Environment.unset_variable ("FAKE_PISI_VERSION");
+
+    print ("notices\n");
+    foreach (var v in new string[] { "6.0.4", "6.1.0", "7.0.0", "6.0.1" }) {
+        Environment.set_variable ("FAKE_PISI_VERSION", v, true);
+        var bars = yield be.notices ();
+        check (bars.length == (v.has_prefix ("6.0") ? 0 : 1) && (bars.length == 0 || v in bars[0].text),
+               "%s: %s".printf (v, bars.length > 0 ? bars[0].text : "no bar"));
+        if (v == "7.0.0") {
+            var quiet = new RecordingSink ();
+            try {
+                yield be.execute (yield be.plan ({ act (ActionKind.UPGRADE, "firefox") }), quiet);
+                check (false, "refused");
+            } catch (BackendError.UNSURE e) {
+                check (quiet.logs.length == 0, "refused before a password would be asked for");
+            } catch (Error e) { check (false, e.message); }
+        }
+    }
+    Environment.unset_variable ("FAKE_PISI_VERSION");
+
     print ("lock\n");
     Environment.set_variable ("FAKE_PISI_LOCKED", "1", true);
     try {
@@ -290,6 +389,17 @@ async void run_tests (string root, string helper, string fake) {
         check (false, "locked: wrong error " + e.message);
     }
     Environment.unset_variable ("FAKE_PISI_LOCKED");
+    // Known to be busy: not even asked for a password.
+    int held = Posix.open (Path.build_filename (root, "var", "lock", "subsys", "pisi"), Posix.O_RDWR);
+    check (held >= 0 && hold (held, 2) == 0, "lock taken");
+    var untouched = new RecordingSink ();
+    try {
+        yield be.execute (yield be.plan ({ act (ActionKind.UPGRADE, "firefox") }), untouched);
+        check (false, "busy eopkg");
+    } catch (BackendError.LOCKED e) {
+        check (!untouched.has_log ("$ "), "busy eopkg: the helper isn't started");
+    } catch (Error e) { check (false, "busy eopkg: " + e.message); }
+    Posix.close (held);
     FileUtils.remove (log);
 }
 

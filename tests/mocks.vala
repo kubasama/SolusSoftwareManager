@@ -1,5 +1,5 @@
-/* Fake backends for the tests and the solus-sm-mock demo app. */
-namespace SolusSM.Mock {
+/* Fake backends for the tests and the sol-sm-mock demo app. */
+namespace SolSM.Mock {
 
     public Package pkg (string backend, SourceKind src, string id, string name,
                         PackageState state = PackageState.INSTALLED) {
@@ -150,15 +150,13 @@ namespace SolusSM.Mock {
         return p;
     }
 
-    public class MockBackend : Object, Backend, MaintenanceProvider, HistoryProvider, SourceProvider, FileProvider,
-                               UpdateNotesHost {
+    public class MockBackend : Object, Backend, MaintenanceProvider, HistoryProvider, SourceProvider, FileProvider {
         private string _id;
         private SourceKind _source;
         public string     id           { get { return _id; } }
         private string _display;
         public string     display_name { get { return _display; } }
         public SourceKind source       { get { return _source; } }
-        public bool       exclusive    { get { return true; } }
 
         /* Package files, like the real backend of the same kind. Opening one is not simulated. */
         public string file_format () { return _source == SourceKind.FLATPAK ? "Flatpak" : "eopkg"; }
@@ -185,6 +183,14 @@ namespace SolusSM.Mock {
         public GenericArray<Package> detail_only = new GenericArray<Package> ();
         /* Fail with LOCKED this many times before running. */
         public int locked_attempts = 0;
+        public async Notice[] notices () {
+            var text = Environment.get_variable ("SOL_SM_MOCK_NOTICE");
+            return text != null && source == SourceKind.SYSTEM ? new Notice[] { new Notice (text) } : new Notice[] {};
+        }
+        /* The next execute () finds out it would also remove this. */
+        public Package? surprise = null;
+        /* Every plan needs this one too. */
+        public Package? also_installs = null;
         /* Milliseconds per simulated step, 0 for no delay. */
         public uint step_ms = 0;
         /* Every call, for assertions, like "plan firefox". */
@@ -219,8 +225,6 @@ namespace SolusSM.Mock {
         }
 
         public bool updates_all_or_nothing () { return together; }
-        public UpdateNotesProvider? notes_provider { get; set; default = null; }
-        public UpdateNotesProvider? update_notes () { return notes_provider; }
         public bool installs_need_current_system () { return needs_current_system; }
         public string short_name () { return title ?? display_name; }
         // The demo system backend stands in for eopkg on Solus.
@@ -228,7 +232,6 @@ namespace SolusSM.Mock {
             return source == SourceKind.SYSTEM ? new AboutLine[] { new AboutLine ("Not affiliated with or endorsed by the Solus team.") }
                                                : new AboutLine[0];
         }
-        public string search_hint () { return source == SourceKind.SYSTEM ? "Search Solus and Flatpak" : ""; }
         public string tool_name () { return source == SourceKind.SYSTEM ? "eopkg" : short_name (); }
         public string obsolete_note () { return source == SourceKind.SYSTEM ? "Solus has retired this package." : "Retired."; }
         public bool can_be_disabled () { return source != SourceKind.SYSTEM; }
@@ -248,16 +251,16 @@ namespace SolusSM.Mock {
         public bool is_available () { return true; }
         public async void load (Cancellable? c = null) throws Error {
             calls.add ("load");
-            // SOLUS_SM_MOCK_LOAD_MS simulates slow package databases.
-            var slow = Environment.get_variable ("SOLUS_SM_MOCK_LOAD_MS");
+            // SOL_SM_MOCK_LOAD_MS simulates slow package databases.
+            var slow = Environment.get_variable ("SOL_SM_MOCK_LOAD_MS");
             if (slow != null) { Timeout.add (int.parse (slow), load.callback); yield; }
         }
 
         public async void refresh (ProgressSink sink, Cancellable? c = null) throws Error {
             calls.add ("refresh");
             yield wait ();
-            // SOLUS_SM_MOCK_REFRESH_MS simulates a slow update check.
-            var slow = Environment.get_variable ("SOLUS_SM_MOCK_REFRESH_MS");
+            // SOL_SM_MOCK_REFRESH_MS simulates a slow update check.
+            var slow = Environment.get_variable ("SOL_SM_MOCK_REFRESH_MS");
             if (slow != null) { Timeout.add (int.parse (slow), refresh.callback); yield; }
         }
 
@@ -275,8 +278,8 @@ namespace SolusSM.Mock {
 
         public async GenericArray<Package> list_updates (Cancellable? c = null) throws Error {
             var r = new GenericArray<Package> ();
-            // SOLUS_SM_MOCK_NO_UPDATES=1 shows no updates.
-            if (Environment.get_variable ("SOLUS_SM_MOCK_NO_UPDATES") != null) return r;
+            // SOL_SM_MOCK_NO_UPDATES=1 shows no updates.
+            if (Environment.get_variable ("SOL_SM_MOCK_NO_UPDATES") != null) return r;
             foreach (var p in pkgs) if (p.state == PackageState.UPDATABLE) r.add (p);
             return r;
         }
@@ -326,6 +329,7 @@ namespace SolusSM.Mock {
                 plan.download_size += d.package.download_size;
                 plan.needs_reboot |= d.package.needs_reboot;
             }
+            if (also_installs != null) plan.to_install.add (also_installs);
             return plan;
         }
 
@@ -333,6 +337,12 @@ namespace SolusSM.Mock {
         public async void execute (Plan plan, ProgressSink sink, Cancellable? c = null) throws Error {
             calls.add ("execute %u".printf (plan.to_install.length + plan.to_upgrade.length + plan.to_remove.length));
             if (locked_attempts-- > 0) throw new BackendError.LOCKED ("eopkg is locked");
+            if (surprise != null) {
+                plan.to_remove.add (surprise);
+                plan.warn (WarningKind.ALSO_NEEDED, { surprise.name });
+                surprise = null;
+                throw new BackendError.PLAN_CHANGED ("more than planned");
+            }
             var work = new GenericArray<Package> ();
             foreach (var p in plan.to_install) work.add (p);
             foreach (var p in plan.to_upgrade) work.add (p);
@@ -367,8 +377,8 @@ namespace SolusSM.Mock {
                 for (int k = i; k < end; k++) { sink.item_finished (work[k].name); sink.set_counts (++fetched, (int) work.length); }
             }
 
-            // SOLUS_SM_MOCK_FAIL="[Errno 28] No space left on device" shows the failure screen.
-            var fail = Environment.get_variable ("SOLUS_SM_MOCK_FAIL");
+            // SOL_SM_MOCK_FAIL="[Errno 28] No space left on device" shows the failure screen.
+            var fail = Environment.get_variable ("SOL_SM_MOCK_FAIL");
             if (fail != null) {
                 sink.log_line ("[error] " + fail);
                 throw new BackendError.FAILED ("eopkg failed (exit 1)");
@@ -497,6 +507,8 @@ namespace SolusSM.Mock {
     public class MockTask : Object, MaintenanceTask {
         private string _id; private string _title; private uint64 bytes; private TaskImpact _impact;
         private string? result = null;
+        public bool restart = false;
+        public bool needs_restart () { return restart; }
         public MockTask (string id, string title, uint64 bytes, TaskImpact impact = TaskImpact.SAFE) {
             _id = id; _title = title; this.bytes = bytes; _impact = impact;
         }
@@ -600,9 +612,9 @@ namespace SolusSM.Mock {
             tp.size_unknown = true;
             b.catalog_pkgs.add (tp);
         }
-        // SOLUS_SM_MOCK_MANY=N: a system-sized list, N installed packages and
+        // SOL_SM_MOCK_MANY=N: a system-sized list, N installed packages and
         // N/10 history entries, for trying long lists.
-        int many = int.parse (Environment.get_variable ("SOLUS_SM_MOCK_MANY") ?? "0");
+        int many = int.parse (Environment.get_variable ("SOL_SM_MOCK_MANY") ?? "0");
         for (int i = 0; i < many; i++) {
             var p = pkg ("mock-solus", SourceKind.SYSTEM, "pkg-%04d".printf (i), "pkg-%04d".printf (i));
             p.origin = "Solus";
@@ -634,6 +646,8 @@ namespace SolusSM.Mock {
     public class MockFirmware : MockBackend, DeviceProvider {
 
         public MockFirmware () { base ("mock-fwupd", SourceKind.FIRMWARE); }
+
+        public string devices_summary () { return "Updates for hardware using fwupd."; }
 
         public async GenericArray<Package> list_devices (Cancellable? c = null) throws Error {
             var r = new GenericArray<Package> ();

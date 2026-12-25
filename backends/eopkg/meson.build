@@ -4,14 +4,18 @@ json = dependency('json-glib-1.0', required: get_option('eopkg'))
 posix = meson.get_compiler('vala').find_library('posix', required: get_option('eopkg'))
 eopkg_enabled = json.found() and posix.found() and python.found() and not get_option('eopkg').disabled()
 
+if get_option('third_party').enabled() and not eopkg_enabled
+  error('third_party needs the eopkg backend')
+endif
+
 if eopkg_enabled
-  helper_dir = get_option('prefix') / get_option('libexecdir') / 'solus-sm'
-  helper_path = helper_dir / 'solus-sm-helper'
-  refresh_path = helper_dir / 'solus-sm-refresh'
-  trust_path = helper_dir / 'solus-sm-trust'
+  helper_dir = get_option('prefix') / get_option('libexecdir') / 'sol-sm'
+  helper_path = helper_dir / 'sol-sm-helper'
+  refresh_path = helper_dir / 'sol-sm-refresh'
+  trust_path = helper_dir / 'sol-sm-trust'
   # One rule for repository URLs, read by the helper at run time and built into the app.
   repo_url_re = import('fs').read('helper/repo-url.re').strip()
-  policy_path = get_option('prefix') / get_option('datadir') / 'polkit-1' / 'actions' / 'org.solus-sm.helper.policy'
+  policy_path = get_option('prefix') / get_option('datadir') / 'polkit-1' / 'actions' / 'io.github.kubasama.SolSoftwareManager.helper.policy'
 
   eopkg_conf = configuration_data()
   eopkg_conf.set('HELPER_PATH', helper_path)
@@ -36,27 +40,31 @@ if eopkg_enabled
     'history.vala',
     eopkg_vapis,
     eopkg_config_vala,
-    dependencies: [solussm_dep, posix, json],
+    dependencies: [solsm_dep, posix, json],
   )
   eopkg_dep = declare_dependency(link_with: libeopkg_backend,
-    dependencies: [solussm_dep, posix, json],
+    dependencies: [solsm_dep, posix, json],
     include_directories: include_directories('.'))
   backend_deps += eopkg_dep
-  backend_registrars += 'SolusSM.Eopkg.register'
+  backend_registrars += 'SolSM.Eopkg.register'
+  backend_mime_types += ['application/x-eopkg']
+  backend_keywords += 'eopkg'
 
   # Root helper. The polkit policy pins this exact path.
-  install_data('helper/solus-sm-helper', 'helper/solus-sm-refresh', 'helper/solus-sm-trust',
+  install_data('helper/sol-sm-helper', 'helper/sol-sm-refresh', 'helper/sol-sm-trust',
     install_dir: helper_dir, install_mode: 'rwxr-xr-x')
   install_data('helper/repo-url.re', install_dir: helper_dir, install_mode: 'rw-r--r--')
   policy_conf = configuration_data()
   policy_conf.set('HELPER_PATH', helper_path)
   policy_conf.set('REFRESH_PATH', refresh_path)
   policy_conf.set('TRUST_PATH', trust_path)
-  configure_file(input: 'data/org.solus-sm.helper.policy.in',
-    output: 'org.solus-sm.helper.policy',
+  configure_file(input: 'data/io.github.kubasama.SolSoftwareManager.helper.policy.in',
+    output: 'io.github.kubasama.SolSoftwareManager.helper.policy',
     configuration: policy_conf,
     install_dir: get_option('datadir') / 'polkit-1' / 'actions')
   # The .eopkg file type (the app's desktop file lists it).
-  install_data('data/solus-sm-eopkg.xml', install_dir: get_option('datadir') / 'mime' / 'packages')
+  install_data('data/sol-sm-eopkg.xml', install_dir: get_option('datadir') / 'mime' / 'packages')
+
+  # Its plugin, for packages built from recipes.
+  subdir('third-party')
 endif
-# The tests are added from the top level after third-party, since they cover it too.

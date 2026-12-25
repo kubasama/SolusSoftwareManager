@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Our own sidebar icons: one drawing style whatever the icon theme is. -->
 <gresources>
-  <gresource prefix="/org/solus_sm/icons/scalable/actions">
+  <gresource prefix="/io/github/kubasama/SolSoftwareManager/icons/scalable/actions">
     <file>sm-updates-symbolic.svg</file>
     <file>sm-browse-symbolic.svg</file>
     <file>sm-installed-symbolic.svg</file>
@@ -9,7 +9,7 @@
     <file>sm-firmware-symbolic.svg</file>
   </gresource>
   <!-- The app's own styles. -->
-  <gresource prefix="/org/solus_sm">
+  <gresource prefix="/io/github/kubasama/SolSoftwareManager">
     <file>style.css</file>
   </gresource>
 </gresources>

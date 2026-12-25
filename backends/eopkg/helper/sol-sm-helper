@@ -1,0 +1,1402 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""
+sol-sm-helper, the part of Sol Software Manager that runs as root.
+
+Started through pkexec (polkit action io.github.kubasama.SolSoftwareManager.helper). Reads one JSON
+request from stdin, carries it out with eopkg's Python API and writes JSON
+events to stdout, one per line. Only package names, known maintenance tasks,
+checked repo URLs and official Third Party recipes are accepted.
+
+Requests with "repo", "third_party" or "install_files" can run code from outside the Solus
+repository as root, so this program refuses them. They go through
+sol-sm-trust (polkit action io.github.kubasama.SolSoftwareManager.trust), which asks for the
+password every time and calls main() with trusted=True.
+
+Request:
+  {"install":   ["name", ...],
+   "install_files": [{"path": "/abs/path/name-1.0-1-1-x86_64.eopkg", "sha256": "..."}, ...],
+   "reinstall": ["name", ...],
+   "upgrade":   ["name", ...],
+   "remove":    ["name", ...],
+   "maintenance": ["update-repo" | "delete-cache" | "remove-orphans" | "verify"
+                   | "rebuild-db" | "system-triggers" | "boot-update"],
+   "takeback":  <operation number>,
+   "third_party": [{"name": "google-chrome-stable",
+                    "pspec": "https://raw.githubusercontent.com/getsolus/3rd-party/master/.../pspec.xml"}],
+   "repo": {"op": "add", "name": "Local", "url": "https://.../eopkg-index.xml.xz", "at": 0}
+         | {"op": "remove"|"enable"|"disable", "name": "..."}
+         | {"op": "move", "name": "...", "at": 0}
+         | {"op": "edit", "name": "...", "url": "https://.../eopkg-index.xml.xz"},
+   "expect": {"install": ["name", ...], "upgrade": ["name", ...], "remove": ["name", ...]}}
+Any subset. "expect" is everything the user agreed to, dependencies included. It is
+required with every step that changes packages (see "Caution" below). Steps run in this order: repo, update-repo, remove, install,
+reinstall, upgrade, third_party, takeback, other maintenance.
+
+rebuild-db is eopkg rebuild-db. system-triggers runs every system trigger
+again (usysconf run -f) and boot-update writes the boot entries again
+(clr-boot-manager update). These two run fixed programs with fixed arguments.
+
+verify checks installed files against their checksums, like eopkg check, and
+reinstalls broken packages if the repo has the same release. Other broken
+packages are only reported. It ends with
+{"ev":"verify","checked":N,"broken":[...],"repaired":[...],"skipped":[...]}.
+
+third_party builds each recipe with eopkg.py bi in a temporary directory and
+installs the result. Only recipes from getsolus/3rd-party are accepted, and a
+recipe at a certain commit only if that commit is on its master branch: GitHub
+serves the commits of every fork under the original's address.
+
+install_files copies each file to a place only root can write and installs the
+copy, if it is still the file the app showed (sha256).
+
+Caution. Whatever this program doesn't know, it doesn't do:
+  * Before the first change eopkg's own planner is asked what it would do. If that is
+    more than "expect", nothing is changed and the request ends with "unplanned", so
+    the app can show the rest and ask again.
+  * Base system packages are never removed, unless the repository has retired them or a
+    rollback goes back to before they were installed. Both have to be in "expect" too.
+  * Only an eopkg whose major version is in KNOWN_EOPKG may change anything. For one
+    that isn't in TESTED_EOPKG the app shows a warning.
+  * eopkg's questions are answered only if they are known. Any other one stops it.
+  * Packages from files, Third Party builds and rollbacks go through the same comparison, with what
+    they need from the repository. For a build that is after building and before installing.
+  * "verify" only installs the damaged packages again, never others with them.
+  * Afterwards the installed packages are compared with "expect".
+  * Nothing starts without enough free space.
+  * A change that has started is finished, whatever happens to the app: a closed pipe
+    or a signal doesn't stop it, and the computer doesn't shut down or suspend.
+  * A repository's place or address changes in one step under eopkg's lock. If the new address
+    can't be read, the old one and its package list are put back.
+  * UNFINISHED exists from the first changed package until everything is done. If it is
+    still there afterwards, the change was interrupted; "verify" checks and repairs.
+
+Events:
+  {"ev":"step",     "step":"upgrade", "packages":[...]}
+  {"ev":"phase",    "op":"download|install|upgrade|remove|configure|...",
+                    "items":N, "total":units|null}
+  {"ev":"item",     "name":..., "total":units}
+  {"ev":"progress", "name":..., "completed":units}
+  {"ev":"item_done","name":...}
+  {"ev":"fraction", "value":0.0-1.0}        # progress of the current phase
+  {"ev":"fetch",    "file":..., "percent":0-100|-1}   # a Third Party build's download, -1: unknown
+  {"ev":"log",      "level":"info|warning|error|status", "msg":...}
+  {"ev":"done",     "ok":true}
+  {"ev":"error",    "kind":"locked|not_root|invalid|eopkg|unsure", "msg":...}
+  {"ev":"error",    "kind":"unplanned", "msg":..., "install":[...], "upgrade":[...], "remove":[...]}
+
+Flags:
+  --refresh-only  ignore stdin and only update the repo index (for sol-sm-refresh)
+  --pretend       validate and print what would run, without root
+  --eopkg-version  report eopkg's version and whether it is tested, untested or unknown, without root
+  --dry-run       eopkg resolves for real but changes nothing (needs root)
+"""
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._-]{0,127}$")
+MAINTENANCE = ("update-repo", "delete-cache", "remove-orphans", "verify",
+               "rebuild-db", "system-triggers", "boot-update")
+# Repair steps that run a system program. Fixed paths and arguments only.
+SYSTEM_TOOLS = {
+    "system-triggers": ["/usr/bin/usysconf", "run", "-f"],
+    "boot-update": ["/usr/bin/clr-boot-manager", "update"],
+}
+REPO_OPS = ("add", "remove", "enable", "disable", "move", "edit")
+REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+THIRD_PARTY_RE = re.compile(
+    r"^https://raw\.githubusercontent\.com/getsolus/3rd-party/(master|[0-9a-f]{40})(/[A-Za-z0-9._+-]+)+/pspec\.xml$")
+# Tells whether a commit is on master ("behind" or "identical").
+THIRD_PARTY_COMPARE = "https://api.github.com/repos/getsolus/3rd-party/compare/master..."
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+EOPKG_PY = "/usr/bin/eopkg.py"
+HERE = os.path.dirname(os.path.realpath(__file__))
+# What a repository URL may look like. The app reads the same file at build
+# time, so both check the same rule.
+REPO_URL_FILE = os.path.join(HERE, "repo-url.re")
+TRUSTED_KEYS = ("repo", "third_party", "install_files")
+# Major versions of eopkg this program was written for and tested with.
+KNOWN_EOPKG = (6,)
+# Release series it was tested with, also with tests/test-real-eopkg.py. Another one with a known major version works, but the app warns.
+TESTED_EOPKG = ("6.0",)
+# What it calls in eopkg to plan and change packages.
+EOPKG_CALLS = ("install", "upgrade", "remove", "remove_orphans", "takeback", "list_installed", "list_obsoleted",
+               "list_replaces", "get_install_order", "get_upgrade_order", "get_base_upgrade_order",
+               "get_remove_order", "get_conflicts", "get_takeback_plan")
+# Steps that change packages, and those that are fine with an unknown eopkg.
+PACKAGE_STEPS = ("remove", "install", "install_files", "reinstall", "upgrade", "third_party", "takeback",
+                 "remove-orphans")
+HARMLESS_STEPS = ("update-repo", "delete-cache", "rebuild-db", "system-triggers", "boot-update")
+SYSTEM_BASE = "system.base"
+
+
+def load_repo_url_re():
+    try:
+        with open(REPO_URL_FILE, encoding="utf-8") as f:
+            return re.compile(f.read().strip())
+    except OSError:
+        return None   # fail closed: no repository can be added
+
+
+REPO_URL_RE = load_repo_url_re()
+
+# SOL_SM_HELPER_TEST lets tests use fakes without root. Never as root, so
+# no environment (sudo -E, a service) can redirect a real run.
+TEST_MODE = bool(os.environ.get("SOL_SM_HELPER_TEST")) and os.geteuid() != 0
+
+
+def test_env(name, default):
+    return os.environ.get(name, default) if TEST_MODE else default
+
+
+UNFINISHED = test_env("SOL_SM_UNFINISHED", "/var/lib/sol-sm/unfinished")
+# Phases of eopkg that change what is installed.
+CHANGING = ("install", "reinstall", "upgrade", "downgrade", "remove", "takeback")
+
+# The real stdout is only for JSON events. Everything else eopkg prints goes
+# to stderr. Kept at module level so the UI object stays picklable for
+# eopkg's worker processes.
+_EVENT_FD = None
+
+
+# eopkg runs usysconf after every operation; eopkg 6 even twice in one
+# upgrade (after removing obsolete packages and after installing). The
+# helper runs it once, after the whole request, so the app shows a single
+# "Configuring" step at the end. usysconf compares against its own state,
+# so one run covers every change. STATE["usysconf"] is the pending command.
+# STATE["conflicts"]: removing conflicting packages was agreed to. STATE["copies"]: folder of package files.
+STATE = {"usysconf": None, "configuring": False, "step": "", "asked": 0, "guarded": False, "was_unfinished": False,
+         "conflicts": False, "copies": None}
+
+
+class Unsure(Exception):
+    """Something this program doesn't know. It stops instead of guessing."""
+
+# eopkg 6's Operation names -> the names the app knows (same as eopkg 5's).
+OP_NAMES = {"repoupdate": "update-repo", "system-conf": "configure"}
+
+
+def emit(**ev):
+    if ev.get("ev") == "phase":
+        ev["op"] = OP_NAMES.get(ev.get("op"), ev.get("op"))
+        # Only the final usysconf run is the configuring step.
+        if ev["op"] == "configure" and not STATE["configuring"]:
+            return
+    line = (json.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8", "replace")   # a file name may be anything
+    fd = _EVENT_FD if _EVENT_FD is not None else 1
+    try:
+        os.write(fd, line)
+    except OSError:
+        pass   # the app is gone. That must not stop eopkg halfway
+
+
+def detach_output():
+    """Puts a small process between this one and the app's stderr. If the app goes away,
+    writing there would fail, or kill programs eopkg starts (SIGPIPE). This one keeps reading."""
+    r, w = os.pipe()
+    if os.fork() == 0:
+        try:
+            os.setsid()
+            for n in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGPIPE):
+                signal.signal(n, signal.SIG_IGN)
+            os.close(w)
+            for fd in (0, 1, _EVENT_FD):
+                os.close(fd)
+            while chunk := os.read(r, 65536):
+                try:
+                    os.write(2, chunk)
+                except OSError:
+                    pass
+        finally:
+            os._exit(0)
+    os.close(r)
+    os.dup2(w, 1)
+    os.dup2(w, 2)
+    os.close(w)
+
+
+def hold_signals():
+    """Signals that would end this process in the middle of a change do nothing."""
+    main = os.getpid()
+
+    def ignore(number, _frame):
+        if os.getpid() != main:   # eopkg's worker processes still have to end when told
+            signal.signal(number, signal.SIG_DFL)
+            os.kill(os.getpid(), number)
+    # Handlers, not SIG_IGN: programs started from here get the defaults back.
+    for n in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(n, ignore)
+
+
+def mark_unfinished(on):
+    try:
+        if on:
+            os.makedirs(os.path.dirname(UNFINISHED), mode=0o755, exist_ok=True)
+            with open(UNFINISHED, "w", encoding="utf-8") as f:
+                f.write(STATE["step"] + "\n")
+                f.flush()
+                os.fsync(f.fileno())   # it has to be there after a power cut
+        elif os.path.exists(UNFINISHED):
+            os.unlink(UNFINISHED)
+    except OSError as e:
+        log("warning", f"{UNFINISHED}: {e}")
+
+
+def fail(kind, msg, code=1, **more):
+    # eopkg would have run usysconf for what it changed before failing.
+    try:
+        run_pending_usysconf()
+    except Exception as e:
+        log("warning", f"system triggers: {e}")
+    emit(ev="error", kind=kind, msg=str(msg), **more)
+    sys.exit(code)
+
+
+def run_pending_usysconf():
+    """The system triggers, once, with each trigger as the step's label."""
+    command = STATE["usysconf"]
+    if not command:
+        return
+    STATE["usysconf"] = None
+    STATE["configuring"] = True
+    emit(ev="phase", op="configure", items=0, total=None)
+    done = [0]
+
+    def trigger(line):
+        # " [✓] Updating icon theme cache: hicolor      success" -> label and count
+        m = USYSCONF_RE.match(line)
+        if m:
+            done[0] += 1
+            emit(ev="label", msg=m.group(1).strip())
+            emit(ev="count", done=done[0], total=0)
+    # usysconf buffers its output when it isn't writing to a terminal, so
+    # the triggers would all arrive at the end. stdbuf makes it line-buffered.
+    argv = list(command)
+    stdbuf = shutil.which("stdbuf")
+    if stdbuf:
+        argv = [stdbuf, "-oL"] + argv
+    if run_logged(argv, on_line=trigger) != 0:
+        log("warning", "usysconf reported an error")
+
+
+# Validation
+
+def names(req, key):
+    v = req.get(key, [])
+    if not isinstance(v, list) or not all(isinstance(n, str) and NAME_RE.fullmatch(n) for n in v):
+        fail("invalid", f"bad package list in '{key}'")
+    return v
+
+
+def parse_request(raw, trusted=False):
+    try:
+        req = json.loads(raw)
+    except ValueError as e:
+        fail("invalid", f"request is not JSON: {e}")
+    if not isinstance(req, dict):
+        fail("invalid", "request must be an object")
+    allowed = {"install", "reinstall", "upgrade", "remove", "maintenance", "takeback", "repo", "third_party", "install_files",
+               "expect"}
+    extra = set(req) - allowed
+    if extra:
+        fail("invalid", f"unknown keys: {sorted(extra)}")
+    needs_trust = [k for k in TRUSTED_KEYS if k in req]
+    if needs_trust and not trusted:
+        fail("invalid", f"{', '.join(needs_trust)} must go through sol-sm-trust")
+
+    out = {k: names(req, k) for k in ("install", "reinstall", "upgrade", "remove")}
+
+    both = set(out["remove"]) & (set(out["install"]) | set(out["reinstall"]) | set(out["upgrade"]))
+    if both:
+        fail("invalid", f"asked to remove and to keep: {', '.join(sorted(both))}. Nothing was changed")
+
+    m = req.get("maintenance", [])
+    if not isinstance(m, list) or not all(x in MAINTENANCE for x in m):
+        fail("invalid", f"maintenance must be from {MAINTENANCE}")
+    out["maintenance"] = m
+
+    tb = req.get("takeback")
+    if tb is not None and (not isinstance(tb, int) or isinstance(tb, bool) or tb < 1):
+        fail("invalid", "takeback must be a positive operation number")
+    out["takeback"] = tb
+
+    out["repo"] = parse_repo(req.get("repo"))
+    out["third_party"] = parse_third_party(req.get("third_party", []))
+    out["install_files"] = parse_files(req.get("install_files", []))
+
+    if not any(out[k] for k in out if k not in ("takeback", "repo")) and tb is None and out["repo"] is None:
+        fail("invalid", "empty request")
+
+    out["expect"] = parse_expect(req.get("expect"))
+    if out["expect"] is None and any(step in PACKAGE_STEPS for step, _arg in steps(out)):
+        fail("invalid", "a request that changes packages needs expect")
+    return out
+
+
+def parse_expect(e):
+    if e is None:
+        return None
+    if not isinstance(e, dict) or set(e) - {"install", "upgrade", "remove"}:
+        fail("invalid", "expect is {install, upgrade, remove}")
+    return {"change": set(names(e, "install")) | set(names(e, "upgrade")), "remove": set(names(e, "remove"))}
+
+
+def parse_files(v):
+    """Package files to install, as (path, sha256): absolute paths of existing, regular .eopkg files."""
+    if not isinstance(v, list):
+        fail("invalid", "install_files must be a list")
+    out = []
+    for item in v:
+        if not isinstance(item, dict) or set(item) != {"path", "sha256"}:
+            fail("invalid", "install_files items are {path, sha256}")
+        p, digest = item["path"], item["sha256"]
+        if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
+            fail("invalid", "bad sha256")
+        if not isinstance(p, str) or not os.path.isabs(p) or not p.endswith(".eopkg"):
+            fail("invalid", "install_files must be absolute paths of .eopkg files")
+        real = os.path.realpath(p)
+        if not real.endswith(".eopkg") or not os.path.isfile(real):
+            fail("invalid", f"not a package file: {p}")
+        out.append((real, digest))
+    return out
+
+
+def parse_third_party(v):
+    if not isinstance(v, list):
+        fail("invalid", "third_party must be a list")
+    out = []
+    for item in v:
+        if not isinstance(item, dict) or set(item) != {"name", "pspec"}:
+            fail("invalid", "third_party items are {name, pspec}")
+        name, url = item["name"], item["pspec"]
+        if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+            fail("invalid", "bad third_party package name")
+        if not isinstance(url, str) or not THIRD_PARTY_RE.fullmatch(url) or ".." in url:
+            fail("invalid", "third_party recipes must come from github.com/getsolus/3rd-party")
+        out.append({"name": name, "pspec": url})
+    return out
+
+
+def parse_repo(r):
+    if r is None:
+        return None
+    if not isinstance(r, dict) or r.get("op") not in REPO_OPS:
+        fail("invalid", f"repo.op must be one of {REPO_OPS}")
+    extra = set(r) - {"op", "name", "url", "at"}
+    if extra:
+        fail("invalid", f"unknown repo keys: {sorted(extra)}")
+    name = r.get("name")
+    if not isinstance(name, str) or not REPO_NAME_RE.fullmatch(name):
+        fail("invalid", "bad repository name")
+    out = {"op": r["op"], "name": name, "url": None, "at": None}
+    if r["op"] in ("add", "edit"):
+        url = r.get("url")
+        if REPO_URL_RE is None:
+            fail("invalid", f"cannot read {REPO_URL_FILE}")
+        if not isinstance(url, str) or not REPO_URL_RE.fullmatch(url) or ".." in url:
+            fail("invalid", "repository URL must be https:// or a path and end in eopkg-index.xml(.xz)")
+        out["url"] = repo_address(url)
+    if r["op"] in ("add", "move"):
+        at = r.get("at", None if r["op"] == "add" else -1)
+        if at is not None and (not isinstance(at, int) or isinstance(at, bool) or at < 0 or at > 99):
+            fail("invalid", "repo.at must be a position 0-99")
+        out["at"] = at
+    return out
+
+
+def repo_address(url):
+    """The address the way eopkg 6 can use it: a path, as it takes file:// for part of the name."""
+    if not url.startswith("file://"):
+        return url
+    path = urllib.parse.unquote(url[len("file://"):])
+    if ".." in path:
+        fail("invalid", "bad repository path")
+    return path
+
+
+def steps(req):
+    """Ordered (step, argument) list."""
+    s = []
+    if req["repo"] is not None:
+        s.append(("repo", req["repo"]))
+    if "update-repo" in req["maintenance"]:
+        s.append(("update-repo", None))
+    for key in ("remove", "install", "install_files", "reinstall", "upgrade", "third_party"):
+        if req[key]:
+            s.append((key, req[key]))
+    if req["takeback"] is not None:
+        s.append(("takeback", req["takeback"]))
+    for m in ("rebuild-db", "verify", "remove-orphans", "delete-cache", "system-triggers", "boot-update"):
+        if m in req["maintenance"]:
+            s.append((m, None))
+    return s
+
+
+# eopkg UI
+
+class Messages:
+    """eopkg's messages as log events. A mixin, so it comes before pisi's UI."""
+
+    def info(self, msg, verbose=False, noln=False):
+        if not verbose or self.show_verbose:
+            log("info", msg)
+
+    def warning(self, msg):
+        self.warnings += 1
+        log("warning", msg)
+
+    def error(self, msg):
+        self.errors += 1
+        log("error", msg)
+
+    def action(self, msg):
+        log("info", msg)
+
+    def status(self, msg=None):
+        if msg:
+            # "Installing firefox, version 140.0, release 302" -> "Installing firefox 140.0-302"
+            m = STATUS_RE.match(strip_ansi(str(msg)).strip())
+            log("info", f"{m.group(1)} {m.group(2)} {m.group(3)}-{m.group(4)}" if m else msg)
+
+    def ack(self, msg):
+        log("info", msg)
+
+    def debug(self, msg):
+        pass
+
+    def confirm(self, msg):
+        yes = answer(str(msg))
+        log("info", f"{strip_ansi(msg)} [{'yes' if yes else 'no'}]")
+        return yes
+
+    def choose(self, msg, opts):
+        raise Unsure(f"eopkg asked something unexpected: {strip_ansi(msg)}")
+
+    def run_usysconf(self, *command):
+        # Run later, once, by run_pending_usysconf ().
+        STATE["usysconf"] = command
+
+
+def answer(msg):
+    """The answer to a question of eopkg's. survey () has compared its plan with
+    what the user agreed to, which settles the questions known here."""
+    from pisi import translate
+    step = STATE["step"]
+    STATE["asked"] += 1
+    if msg == translate("Do you want to continue?"):
+        if step == "takeback" and STATE["asked"] > 1:
+            # Asked again when older packages can't be found. Going on would remove the new
+            # packages and bring back only some of the old ones.
+            raise Unsure("Some of the older packages are no longer available, so it can't be rolled back completely")
+        return True
+    if msg == translate("Remove the following conflicting packages?"):
+        return STATE["conflicts"]   # only if the user has seen which
+    if msg == translate("Re-install same distribution release of package?"):
+        return True
+    if msg == translate("Downgrade to old distribution release?"):
+        return step in ("install_files", "reinstall", "third_party", "takeback")
+    raise Unsure(f"eopkg asked something unexpected: {strip_ansi(msg)}")
+
+
+def make_ui_class(pisi_ui, Operation):
+    """eopkg 6's typed progress: work_phase () yields a handle that gets the items."""
+    class PhaseHandle(pisi_ui.PhaseHandle):
+        # eopkg calls add_item on every tick. Send each item once.
+        def __init__(self):
+            self.seen = set()
+
+        def add_item(self, item_name, total, *, pkg_info=None):
+            if item_name in self.seen:
+                return
+            self.seen.add(item_name)
+            emit(ev="item", name=str(item_name), total=total)
+
+        def update_item(self, item_name, completed):
+            emit(ev="progress", name=str(item_name), completed=completed)
+
+        def finish_item(self, item_name):
+            emit(ev="item_done", name=str(item_name))
+
+    from contextlib import contextmanager
+
+    class JsonUI(Messages, pisi_ui.UI):
+        @contextmanager
+        def work_phase(self, num_items, op, *, total_units=None):
+            name = op.value.name if isinstance(op, Operation) else str(op)
+            if name in CHANGING and STATE["guarded"]:
+                mark_unfinished(True)
+            emit(ev="phase", op=name, items=num_items, total=total_units)
+            yield PhaseHandle()
+
+    return JsonUI
+
+
+# Terminal escape sequences (CSI, OSC, charset selection like "\x1b(B"). Left in, they show as junk.
+ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()*+][0-9A-Za-z]|[@-Z\\-_])")
+CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+USYSCONF_RE = re.compile(r"^\s*\[\S+\]\s+(.+?)\s{2,}\S+\s*$")
+STATUS_RE = re.compile(r"^(Installing|Upgrading|Removing|Configuring)\s+(\S+),\s*version\s+(\S+),\s*release\s+(\S+)$")
+def strip_ansi(msg):
+    """Removes escape sequences and control characters. A line redrawn with \r keeps its last version."""
+    if isinstance(msg, bytes):
+        msg = msg.decode("utf-8", "replace")
+    text = ANSI_RE.sub("", str(msg))
+    text = "\n".join(l.split("\r")[-1] if "\r" in l.rstrip("\r") else l.rstrip("\r") for l in text.split("\n"))
+    return CONTROL_RE.sub("", text).rstrip()
+
+
+def log(level, msg):
+    """One event per eopkg message, on one line. Lists come in columns, padded for a terminal."""
+    text = " ".join(strip_ansi(msg).split())
+    if text:
+        emit(ev="log", level=level, msg=text)
+
+
+def run_logged(argv, cwd=None, skip=None, on_line=None, on_status=None):
+    """Runs a command and sends its output as log events. Returns the exit code.
+
+    Text ending in a carriage return is a status the program keeps rewriting
+    (a download percentage): it goes to on_status, not to the log, unless a
+    newline follows right away (a CRLF line).
+    """
+    p = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    held = None   # status text, logged only if it turns out to be a CRLF line
+
+    def line(text):
+        text = strip_ansi(text)
+        if text and not (skip and skip(text)):
+            emit(ev="log", level="info", msg=text)
+            if on_line:
+                on_line(text)
+
+    def segments():
+        buf = b""
+        while True:
+            chunk = p.stdout.read1(65536)
+            if not chunk:
+                break
+            buf += chunk
+            while True:
+                cut = [i for i in (buf.find(b"\r"), buf.find(b"\n")) if i >= 0]
+                if not cut:
+                    break
+                i = min(cut)
+                yield buf[:i].decode("utf-8", "replace"), buf[i:i + 1]
+                buf = buf[i + 1:]
+        if buf:
+            yield buf.decode("utf-8", "replace"), b"\n"
+
+    for text, sep in segments():
+        if sep == b"\r":
+            if held is not None and on_status:
+                on_status(strip_ansi(held))
+            held = text
+            continue
+        if text == "" and held is not None:
+            line(held)          # "...\r\n": an ordinary line
+        else:
+            if held is not None and on_status:
+                on_status(strip_ansi(held))
+            line(text)
+        held = None
+    if held is not None and on_status:
+        on_status(strip_ansi(held))
+    return p.wait()
+
+
+FETCH_RE = re.compile(r"^\s*(\d+)%\s+(\S.*?)\s*$")
+
+
+def fetch_status(text, last):
+    """eopkg.py's "\\r45% file.deb" download line as a fetch event, once per percent.
+    True if it was one."""
+    m = FETCH_RE.match(text)
+    if not m:
+        return False
+    # eopkg.py can count past 100% (seen on small files); the amount is unknown then.
+    pct, name = int(m.group(1)), m.group(2)
+    if pct > 100:
+        pct = -1
+    if last.get(name) != pct:
+        last[name] = pct
+        emit(ev="fetch", file=name, percent=pct)
+    return True
+
+
+def build_noise(line):
+    """eopkg.py bi noise: debug lines and file lists."""
+    return line.startswith("DEBUG:") or line.startswith("./")
+
+
+BUILD_ROOT = "/var/eopkg"   # where eopkg.py bi builds
+
+
+def remove_build_dir(path):
+    """eopkg.py leaves /var/eopkg/<name>-<version>-<release> behind, which can be large."""
+    root = test_env("SOL_SM_BUILD_ROOT", BUILD_ROOT)
+    parts = os.path.basename(path)[:-len(".eopkg")].rsplit("-", 4)
+    if len(parts) != 5:
+        return
+    d = os.path.join(root, f"{parts[0]}-{parts[1]}-{parts[2]}")
+    if os.path.dirname(os.path.realpath(d)) == os.path.realpath(root) and os.path.isdir(d):
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def built_release(path):
+    """(name, release) from <name>-<version>-<release>-<build>-<arch>.eopkg"""
+    parts = os.path.basename(path)[:-len(".eopkg")].rsplit("-", 4)
+    return (parts[0], parts[2]) if len(parts) == 5 else (None, None)
+
+
+# Caution
+
+def examine_eopkg(pisi, api):
+    """(version, "tested" | "untested" | "unknown", missing calls)"""
+    version = str(getattr(pisi, "__version__", "unknown"))
+    parts = version.split(".")
+    missing = [c for c in EOPKG_CALLS if not callable(getattr(api, c, None))]
+    if not parts[0].isdigit() or int(parts[0]) not in KNOWN_EOPKG or missing:
+        return version, "unknown", missing
+    return version, "tested" if ".".join(parts[:2]) in TESTED_EOPKG else "untested", missing
+
+
+def report_eopkg():
+    """--eopkg-version: for the app's warning bar. Runs as the user and changes nothing."""
+    out = sys.stdout
+    sys.stdout = sys.stderr   # whatever eopkg prints
+    try:
+        import pisi
+        import pisi.api
+        version, state, _missing = examine_eopkg(pisi, pisi.api)
+    except Exception as e:
+        print(e, file=sys.stderr)
+        version, state = "", "unknown"
+    print(json.dumps({"ev": "eopkg", "version": version, "state": state,
+                      "unfinished": os.path.exists(UNFINISHED)}), file=out)
+    return 0
+
+
+def check_eopkg(pisi, api):
+    """Fails unless this is an eopkg this program knows."""
+    version, state, missing = examine_eopkg(pisi, api)
+    if state == "unknown":
+        why = f" (missing: {', '.join(missing)})" if missing else ""
+        fail("unsure", f"This app doesn't know eopkg {version} yet{why}. Nothing was changed. "
+                       "Until the app is updated, use eopkg in a terminal")
+
+
+class FilePackages(dict):
+    """Packages read from files, by name, with the method eopkg's planner asks a database for."""
+    def get_package(self, name, _repo=None):
+        return self[str(name)]
+
+
+def read_files(paths):
+    import pisi.package
+    out = FilePackages()
+    for path in paths:
+        p = pisi.package.Package(path)
+        p.read()
+        out[str(p.metadata.package.name)] = p.metadata.package
+    return out
+
+
+def foresee_files(api, paths):
+    """What installing package files does, like foresee (). Follows pisi.operations.install.install_pkg_files."""
+    import pisi
+    import pisi.conflict
+    files = read_files(paths)
+    installed = set(api.list_installed())
+    needed = set()
+    for name, pkg in files.items():
+        for dep in pkg.runtimeDependencies():
+            if dep.satisfied_by_installed() or dep.satisfied_by_dict_repo(files):
+                continue
+            if not dep.satisfied_by_repo():
+                raise pisi.Error(f"{name} needs {dep}, which is in no repository. Nothing was changed")
+            needed.add(str(dep.package))
+    changed, conflicts = set(files), set(pisi.conflict.calculate_conflicts(list(files), files)[0])
+    if needed:
+        needed |= set(api.get_base_upgrade_order(sorted(needed)))
+        order = list(api.get_install_order(sorted(needed)))
+        changed |= set(order)
+        conflicts |= set(api.get_conflicts(order)[0])
+    replaced = {str(r.package) for pkg in files.values() for r in pkg.replaces} & installed
+    return changed, conflicts, replaced - set(files), files
+
+
+def foresee(api, plan):
+    """What eopkg would do for these steps, from its own planner: (changed, removed, retired,
+    conflicts, files). retired are those of removed that the repository dropped, conflicts those that
+    conflict with something, files the packages read from files. Follows pisi.operations. Changes nothing."""
+    installed = set(api.list_installed())
+    changed, removed, retired, conflicts, files = set(), set(), set(), set(), {}
+    for step, arg in plan:
+        if step == "remove":
+            here = [n for n in arg if n in installed]
+            removed |= set(api.get_remove_order(here)) if here else set()
+        elif step in ("install", "reinstall", "upgrade"):
+            wanted = set(arg)
+            if step == "install":
+                wanted -= installed      # eopkg skips those
+                if not wanted:
+                    continue
+            if step == "upgrade":
+                for new in api.list_replaces().values():
+                    wanted |= set(new)
+            wanted |= set(api.get_base_upgrade_order(sorted(wanted)))
+            planner = api.get_upgrade_order if step == "upgrade" else api.get_install_order
+            order = list(planner(sorted(wanted)))
+            changed |= set(order)
+            conflicts |= set(api.get_conflicts(order)[0])
+            if step == "upgrade":
+                retired |= set(api.list_obsoleted()) & installed
+        elif step == "install_files":
+            more, clash, replaced, files = foresee_files(api, arg)
+            changed |= more
+            conflicts |= clash
+            removed |= replaced
+        elif step == "takeback":
+            import pisi.util
+            back, gone = api.get_takeback_plan(arg)
+            changed |= {pisi.util.parse_package_name(p + ".eopkg")[0] for p in back}
+            removed |= set(gone)
+        elif step == "remove-orphans":
+            import pisi.operations.remove
+            removed |= set(pisi.operations.remove.plan_autoremove_all()[1])
+    return changed, removed | retired | conflicts, retired, conflicts, files
+
+
+def survey(api, plan, expect):
+    """Fails, with nothing changed, if eopkg would do more than the user agreed to."""
+    import pisi.db.installdb
+    changed, removed, retired, conflicts, files = foresee(api, plan)
+    idb = pisi.db.installdb.InstallDB()
+
+    if any(step != "takeback" for step, _arg in plan):
+        base = sorted(n for n in (removed | expect["remove"]) - retired
+                      if idb.has_package(n) and idb.get_package(n).partOf == SYSTEM_BASE)
+        if base:
+            fail("unsure", f"This would remove part of the base system: {', '.join(base)}. Nothing was changed")
+
+    more = sorted(changed - expect["change"])
+    less = sorted(removed - expect["remove"])
+    if more or less:
+        fail("unplanned", "eopkg would change more than was agreed to: " + ", ".join(more + less)
+             + ". Nothing was changed",
+             install=[n for n in more if not idb.has_package(n)],
+             upgrade=[n for n in more if idb.has_package(n)], remove=less)
+    STATE["conflicts"] = bool(conflicts)
+    check_space(changed, files)
+
+
+def check_space(changed, files):
+    """Fails unless there is room for the downloads, what is added, and one more copy of the
+    largest package, as its new files are written before the old ones are gone. files: packages
+    that are here already. For a rollback the sizes are those of the newer packages."""
+    import pisi.db.installdb
+    import pisi.db.packagedb
+    idb, pdb = pisi.db.installdb.InstallDB(), pisi.db.packagedb.PackageDB()
+    download = growth = largest = 0
+    for n in changed:
+        if n in files:
+            new = files[n]
+        elif pdb.has_package(n):
+            new = pdb.get_package(n)
+            download += int(new.packageSize or 0)
+        else:
+            continue
+        size = int(new.installedSize or 0)
+        growth += size - (int(idb.get_package(n).installedSize or 0) if idb.has_package(n) else 0)
+        largest = max(largest, size)
+    need = {}
+    for path, amount in (("/usr", max(growth, 0) + largest), ("/var", download)):
+        device = os.stat(path).st_dev
+        need[device] = (path, need.get(device, (path, 0))[1] + amount)
+    for path, amount in need.values():
+        st = os.statvfs(path)
+        free = int(test_env("SOL_SM_FREE_BYTES", st.f_bavail * st.f_frsize))
+        if amount > free:
+            fail("eopkg", f"Not enough free space for {path}: {amount // 1000000} MB needed, "
+                           f"{free // 1000000} MB free. Nothing was changed")
+
+
+def offered_releases(plan):
+    """The repository's release of every package to upgrade, for check_outcome ()."""
+    import pisi.db.packagedb
+    pdb = pisi.db.packagedb.PackageDB()
+    return {n: int(pdb.get_package(n).release) for step, arg in plan if step == "upgrade" for n in arg if pdb.has_package(n)}
+
+
+def check_outcome(api, plan, expect, before, offered):
+    """Compares what is installed now with what was asked for."""
+    import pisi.db.installdb
+    after = set(api.list_installed())
+    added = sorted(after - before - expect["change"])
+    if added:
+        log("warning", f"Installed without being in the plan: {', '.join(added)}")
+    lost = sorted(before - after - expect["remove"])
+    if lost:
+        fail("eopkg", f"eopkg also removed packages that were not in the plan: {', '.join(lost)}")
+    idb = pisi.db.installdb.InstallDB()
+    old = sorted(n for n, release in offered.items() if idb.has_package(n) and int(idb.get_package(n).release) < release)
+    if old:
+        fail("eopkg", f"eopkg finished without updating {', '.join(old)}")
+    for step, arg in plan:
+        if step in ("install", "reinstall"):
+            absent = sorted(set(arg) - after - expect["remove"])
+            if absent:
+                fail("eopkg", f"eopkg finished without installing {', '.join(absent)}")
+        elif step == "remove":
+            left = sorted(set(arg) & after)
+            if left:
+                fail("eopkg", f"eopkg finished without removing {', '.join(left)}")
+
+
+# Steps
+
+def check_recipe_commits(items):
+    """Fails unless the commit of every recipe is on the project's own master branch."""
+    commits = {THIRD_PARTY_RE.match(i["pspec"]).group(1) for i in items} - {"master"}
+    for commit in sorted(commits):
+        try:
+            req = urllib.request.Request(test_env("SOL_SM_COMPARE_URL", THIRD_PARTY_COMPARE) + commit,
+                                         headers={"Accept": "application/vnd.github+json", "User-Agent": "sol-sm"})
+            with urllib.request.urlopen(req, timeout=20) as reply:
+                status = json.loads(reply.read(10_000_000)).get("status")
+        except Exception as e:
+            fail("eopkg", f"Couldn't check on GitHub that the recipe is an official one ({e}). Nothing was changed")
+        if status not in ("identical", "behind"):
+            fail("unsure", f"The recipe's commit {commit[:12]} is not part of getsolus/3rd-party. Nothing was changed")
+
+
+def copy_files(files):
+    """Copies nobody but root can change, if they are the files the app showed. main () deletes them."""
+    STATE["copies"] = tempfile.mkdtemp(prefix="sol-sm-files-")
+    copies = []
+    for i, (path, expected) in enumerate(files):
+        folder = os.path.join(STATE["copies"], str(i))
+        os.mkdir(folder, 0o700)
+        copy = os.path.join(folder, os.path.basename(path))
+        digest = hashlib.sha256()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as src, open(copy, "wb") as dst:
+            while chunk := src.read(1 << 20):
+                digest.update(chunk)
+                dst.write(chunk)
+        if digest.hexdigest() != expected:
+            fail("unsure", f"{os.path.basename(path)} has changed since it was opened. Nothing was changed")
+        copies.append(copy)
+    return copies
+
+
+def build_third_party(api, items, expect, dry_run):
+    """Builds each recipe in a temporary directory, then installs the results."""
+    tool = test_env("SOL_SM_EOPKG_PY", EOPKG_PY)
+    if not os.path.exists(tool):
+        fail("eopkg", "Building Third Party apps needs python-eopkg (eopkg.py), which is not installed")
+    check_recipe_commits(items)
+    built = []
+    tmp = tempfile.mkdtemp(prefix="sol-sm-3rd-party-")
+    try:
+        emit(ev="phase", op="build", items=len(items), total=None)
+        for item in items:
+            name = item["name"]
+            out = os.path.join(tmp, name)
+            os.mkdir(out, 0o700)
+            emit(ev="item", name=name, total=None)
+            emit(ev="log", level="status", msg=f"Building {name}")
+            seen = {}
+
+            def after_fetch(_line, name=name, seen=seen):
+                # The next ordinary line means the download ended: the item is the app again.
+                if seen.pop("_fetching", None):
+                    emit(ev="label", msg=name)
+
+            def on_status(text, seen=seen):
+                if fetch_status(text, seen):
+                    seen["_fetching"] = True
+
+            rc = run_logged([tool, "bi", "--ignore-safety", "-y", item["pspec"], "-O", out], cwd=out,
+                            skip=build_noise, on_line=after_fetch, on_status=on_status)
+            if rc != 0:
+                fail("eopkg", f"Building {name} failed (eopkg.py exited with {rc})")
+            files = sorted(os.path.join(out, f) for f in os.listdir(out)
+                           if f.endswith(".eopkg") and "-dbginfo-" not in f)
+            if not files:
+                fail("eopkg", f"Building {name} produced no package")
+            built += files
+            for f in files:
+                remove_build_dir(f)
+            emit(ev="item_done", name=name)
+        # What the finished packages need is known only now. The build itself changed nothing.
+        survey(api, [("install_files", built)], expect)
+        if not dry_run:
+            # Without reinstall=True eopkg skips packages that are already installed,
+            # even older releases.
+            api.install(built, True)
+            check_installed(built)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_installed(files):
+    """Fails if eopkg didn't actually install the package."""
+    import pisi.db.installdb
+    idb = pisi.db.installdb.InstallDB()
+    for f in files:
+        name, release = built_release(f)
+        if name is None:
+            continue
+        have = str(idb.get_package(name).release) if idb.has_package(name) else None
+        if have != release:
+            fail("eopkg", f"{name} was built (release {release}) but eopkg did not install it "
+                          f"(installed: {have or 'none'})")
+
+
+def only_themselves(api, names):
+    """(names, others): others are those eopkg can't reinstall without changing more than names."""
+    def alone(some):
+        order = list(api.get_install_order(sorted(some)))
+        return not set(order) - set(names) and not api.get_conflicts(order)[0]
+
+    if not names or alone(names):
+        return names, []
+    others = []
+    for name in names:
+        try:
+            fine = alone([name])
+        except Exception as e:   # a dependency is missing
+            log("warning", f"{name}: {e}")
+            fine = False
+        if not fine:
+            others.append(name)
+            log("warning", f"{name}: not reinstalled, as that would change other packages too")
+    return [n for n in names if n not in others], others
+
+
+def verify(api, dry_run):
+    import pisi.db.installdb
+    import pisi.db.packagedb
+    installed = sorted(api.list_installed())
+    emit(ev="phase", op="verify", items=len(installed), total=None)
+    broken = []
+    for i, name in enumerate(installed):
+        try:
+            r = api.check(name, False)
+        except Exception as e:   # one unreadable package doesn't stop the check
+            log("warning", f"{name}: could not check ({e})")
+            continue
+        bad = len(r.get("missing", [])) + len(r.get("corrupted", []))
+        if bad:
+            broken.append(name)
+            log("warning", f"{name}: {bad} missing or changed file{'s' if bad != 1 else ''}")
+        if i % 25 == 0 or i == len(installed) - 1:
+            emit(ev="fraction", value=(i + 1) / len(installed))
+    idb, pdb = pisi.db.installdb.InstallDB(), pisi.db.packagedb.PackageDB()
+    repaired, skipped = [], []
+    for name in broken:
+        if pdb.has_package(name) and pdb.get_package(name).release == idb.get_package(name).release:
+            repaired.append(name)
+        else:
+            skipped.append(name)
+            log("warning", f"{name}: not reinstalled (not in a repository at the installed release)")
+    repaired, left = only_themselves(api, repaired)
+    skipped += left
+    if repaired:
+        check_space(set(repaired), {})
+    if repaired and not dry_run:
+        emit(ev="step", step="reinstall", packages=repaired)
+        # Without this eopkg adds every outdated base package, which with pending
+        # updates is a partial upgrade.
+        import pisi.context as ctx
+        ctx.config.set_option("ignore_safety", True)
+        try:
+            api.install(repaired, reinstall=True)
+        finally:
+            ctx.config.set_option("ignore_safety", None)
+    emit(ev="verify", checked=len(installed), broken=broken, repaired=repaired, skipped=skipped)
+
+
+def step_packages(step, arg):
+    """What a step shows as its packages: names for package steps, nothing for the rest."""
+    if step == "third_party":
+        return [i["name"] for i in arg]
+    if step == "install_files":
+        return [os.path.basename(p) for p in arg]
+    if isinstance(arg, list):
+        return arg
+    if arg is None or isinstance(arg, dict):
+        return []
+    return [arg]   # takeback: the operation number
+
+
+def run_step(api, step, arg, expect, dry_run):
+    STATE["step"], STATE["asked"] = step, 0
+    emit(ev="step", step=step, packages=step_packages(step, arg))
+    if step == "repo":
+        op, name = arg["op"], arg["name"]
+        if op == "add":
+            add_repo(api, name, arg["url"], arg["at"])
+        elif op == "remove":
+            api.remove_repo(name)
+        elif op in ("enable", "disable"):
+            api.set_repo_activity(name, op == "enable")
+            if op == "enable":
+                api.update_repo(name)
+        elif op == "move":
+            move_repo(api, name, arg["at"])
+        elif op == "edit":
+            edit_repo(api, name, arg["url"])
+    elif step == "update-repo":
+        api.update_repos(api.list_repos(only_active=True), force=False)
+    elif step == "remove":
+        api.remove(arg)
+    elif step == "install":
+        api.install(arg)
+    elif step == "install_files":
+        # As with Third Party builds: without reinstall eopkg skips a file
+        # whose package is installed at the same or a newer release.
+        api.install(arg, reinstall=True)
+    elif step == "reinstall":
+        api.install(arg, reinstall=True)
+    elif step == "upgrade":
+        api.upgrade(arg)
+    elif step == "third_party":
+        build_third_party(api, arg, expect, dry_run)
+    elif step == "takeback":
+        provide_distutils()
+        api.takeback(arg)
+    elif step == "verify":
+        verify(api, dry_run)
+    elif step == "remove-orphans":
+        api.remove_orphans()
+    elif step == "delete-cache":
+        api.delete_cache()
+    elif step == "rebuild-db":
+        if hasattr(api, "rebuild_db"):
+            api.rebuild_db()
+        elif run_logged([test_env("SOL_SM_EOPKG_PY", EOPKG_PY), "rebuild-db", "-y"]) != 0:
+            fail("eopkg", "eopkg rebuild-db failed")
+    elif step in SYSTEM_TOOLS:
+        run_tool(SYSTEM_TOOLS[step], dry_run)
+
+
+def provide_distutils():
+    """eopkg copies saved configuration files back with distutils, which Python 3.12 dropped. Without it
+    a rollback ends with an error after its packages are changed (seen with eopkg 6.0.1)."""
+    try:
+        import distutils.dir_util  # noqa: F401
+        return
+    except ImportError:
+        pass
+    import types
+
+    def copy_tree(src, dst):
+        for folder, _dirs, names in os.walk(src):
+            to = os.path.join(dst, os.path.relpath(folder, src))
+            os.makedirs(to, exist_ok=True)
+            for name in names:
+                shutil.copy2(os.path.join(folder, name), os.path.join(to, name))
+    package, module = types.ModuleType("distutils"), types.ModuleType("distutils.dir_util")
+    module.copy_tree = copy_tree
+    package.dir_util = module
+    package.__path__ = []
+    sys.modules.update({"distutils": package, "distutils.dir_util": module})
+
+
+# Repositories. eopkg takes a position for a new one but ignores it (seen in 5.0.0 to 6.0.1), and can't
+# move one or change its address. Its list of them is a small file, so that is changed here.
+
+@contextlib.contextmanager
+def eopkg_lock():
+    """Holds eopkg's lock over several steps. Yields call (function, *args) for eopkg's own ones."""
+    import pisi.context as ctx
+    import pisi.errors
+    with open(os.path.join(ctx.config.lock_dir(), "pisi"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise pisi.errors.AnotherInstanceError("Another instance of eopkg is running") from None
+
+        def call(function, *args):
+            ctx.locked = True    # eopkg then accepts that the lock is taken. It resets this every time
+            return function(*args)
+        try:
+            yield call
+        finally:
+            ctx.locked = False
+
+
+def repos_file():
+    import pisi.context as ctx
+    return os.path.join(ctx.config.info_dir(), ctx.const.repos)
+
+
+def write_repos(data):
+    """The whole list or, if something goes wrong, the one there was."""
+    path = repos_file()
+    new = path + ".sol-sm"
+    with open(new, "wb") as f:
+        os.fchmod(f.fileno(), os.stat(path).st_mode & 0o7777)
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(new, path)
+
+
+def reread_repos():
+    import pisi.db
+    pisi.db.invalidate_caches()
+    pisi.db.regenerate_caches()
+
+
+def change_repos(name, change):
+    """Calls change (list, entry) for the repository and saves the list. Returns the old one."""
+    import pisi
+    with open(repos_file(), "rb") as f:
+        old = f.read()
+    root = ET.fromstring(old)
+    entry = next((r for r in root.findall("Repo") if (r.findtext("Name") or "").strip() == name), None)
+    if entry is None:
+        raise pisi.Error(f"There is no repository named {name}")
+    change(root, entry)
+    write_repos(ET.tostring(root, encoding="utf-8") + b"\n")
+    return old
+
+
+def move_repo(api, name, at):
+    import pisi
+
+    def change(root, entry):
+        root.remove(entry)
+        others = root.findall("Repo")
+        root.insert(list(root).index(others[at]) if at < len(others) else len(root), entry)
+        url = entry.find("Url")
+        url.text = repo_address((url.text or "").strip())   # one added as file:// is repaired
+
+    with eopkg_lock():
+        old = change_repos(name, change)
+        reread_repos()
+        order = list(api.list_repos(only_active=False))
+        if order.index(name) != min(at, len(order) - 1):
+            write_repos(old)
+            reread_repos()
+            raise pisi.Error(f"eopkg didn't take the new order, so {name} stays where it was")
+
+
+def edit_repo(api, name, url):
+    """The old address and package list stay until the new ones are there. The place never changes."""
+    import pisi.context as ctx
+    folder = os.path.join(ctx.config.index_dir(), name)
+    kept = folder + ".sol-sm-old"
+
+    def change(_root, entry):
+        entry.find("Url").text = url
+
+    with eopkg_lock() as call:
+        refuse_known_address(api, url, but=name)
+        active = name in api.list_repos(only_active=True)
+        shutil.rmtree(kept, ignore_errors=True)
+        old = None
+        if os.path.isdir(folder):
+            os.rename(folder, kept)
+        try:
+            old = change_repos(name, change)
+            reread_repos()
+            if active:
+                call(api.update_repo, name)
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)
+            if os.path.isdir(kept):
+                os.rename(kept, folder)
+            if old is not None:
+                write_repos(old)
+            reread_repos()
+            raise
+        shutil.rmtree(kept, ignore_errors=True)
+
+
+def refuse_known_address(api, url, but=None):
+    """eopkg would silently drop the repository that has this address."""
+    import pisi
+    import pisi.db.repodb
+    db = pisi.db.repodb.RepoDB()
+    for other in api.list_repos(only_active=False):
+        if other != but and db.get_repo_url(other) == url:
+            raise pisi.Error(f"{other} already has this address")
+
+
+def add_repo(api, name, url, at):
+    import pisi
+    # eopkg would replace the one there is, also the distribution's own.
+    if name in api.list_repos(only_active=False):
+        raise pisi.Error(f"There is already a repository named {name}")
+    refuse_known_address(api, url)
+    api.add_repo(name, url)
+    try:
+        api.update_repo(name)
+    except Exception:
+        api.remove_repo(name)   # its packages can't be read, so it isn't kept
+        raise
+    if at is not None:
+        move_repo(api, name, at)
+    log("info", f"Added repository {name}")
+
+
+def run_tool(argv, dry_run):
+    """Runs one of SYSTEM_TOOLS. Tests point SOL_SM_TOOL_DIR at fakes."""
+    tool_dir = test_env("SOL_SM_TOOL_DIR", None)
+    if tool_dir:
+        argv = [os.path.join(tool_dir, os.path.basename(argv[0]))] + argv[1:]
+    name = os.path.basename(argv[0])
+    if not os.access(argv[0], os.X_OK):
+        fail("eopkg", f"{name} is not installed")
+    if dry_run:
+        emit(ev="log", level="info", msg="would run " + " ".join(argv))
+        return
+    rc = run_logged(argv)
+    if rc != 0:
+        fail("eopkg", f"{name} failed (exit code {rc})")
+
+
+def main(argv, trusted=False):
+    global _EVENT_FD
+    if argv[1:] == ["--eopkg-version"]:
+        return report_eopkg()
+    pretend = "--pretend" in argv
+    dry_run = "--dry-run" in argv
+    refresh_only = "--refresh-only" in argv
+    unknown = [a for a in argv[1:] if a not in ("--pretend", "--dry-run", "--refresh-only")]
+    if unknown:
+        fail("invalid", f"unknown arguments: {unknown}")
+
+    if refresh_only:
+        req = parse_request('{"maintenance": ["update-repo"]}')
+    else:
+        req = parse_request(sys.stdin.read(), trusted)
+    plan = steps(req)
+
+    if pretend:
+        for step, arg in plan:
+            if step == "repo":
+                emit(ev="pretend", step=step, call=f"repo {arg!r}")
+                continue
+            fn = {"update-repo": "update_repos(<active repos>)", "remove": "remove", "install": "install",
+                  "install_files": "install(..., reinstall=True)",
+                  "reinstall": "install(..., reinstall=True)", "upgrade": "upgrade", "takeback": "takeback",
+                  "remove-orphans": "remove_orphans()", "delete-cache": "delete_cache()",
+                  "third_party": "install(<built from recipes>)",
+                  "verify": "check(<every installed package>)", "rebuild-db": "rebuild_db()"}.get(step)
+            if fn is None:   # a system tool
+                emit(ev="pretend", step=step, call=" ".join(SYSTEM_TOOLS[step]))
+                continue
+            if step == "third_party":
+                for item in arg:
+                    emit(ev="pretend", step=step, call=f"{EOPKG_PY} bi --ignore-safety {item['pspec']}")
+            call = f"pisi.api.{fn}" + (f"({arg!r})" if arg is not None and "(" not in fn else "")
+            emit(ev="pretend", step=step, call=call)
+        emit(ev="done", ok=True, pretend=True)
+        return 0
+
+    if os.geteuid() != 0 and not TEST_MODE:
+        fail("not_root", "must run as root (through pkexec)")
+
+    # Keep the real stdout for events and send everything else to stderr.
+    _EVENT_FD = os.dup(1)
+    detach_output()
+    sys.stdout = sys.stderr
+
+    try:
+        import pisi
+        import pisi.api as api
+        import pisi.config
+        import pisi.errors
+        import pisi.ui as pisi_ui
+        import pisi.util
+    except ImportError as e:
+        fail("eopkg", f"cannot import eopkg's Python API (is python-eopkg installed?): {e}")
+    from pisi.events import Operation
+
+    opts = pisi.config.Options()
+    opts.yes_all = True
+    opts.no_color = True
+    opts.dry_run = dry_run
+    api.set_options(opts)
+    api.set_userinterface(make_ui_class(pisi_ui, Operation)())
+
+    # eopkg's worker processes load the main script again unless it has no file. They don't need it,
+    # and during an update of this package it is missing for a moment.
+    vars(sys.modules["__main__"]).pop("__file__", None)
+
+    if any(step not in HARMLESS_STEPS for step, _arg in plan):
+        check_eopkg(pisi, api)
+    # After repository steps, which decide what there is to install.
+    changes = [p for p in plan if p[0] in PACKAGE_STEPS]
+    before = None
+    STATE["guarded"] = not dry_run
+    STATE["was_unfinished"] = os.path.exists(UNFINISHED)
+    awake = None
+    if any(step != "update-repo" for step, _arg in plan):
+        hold_signals()
+        # eopkg does this for each of its own operations, but not for what runs between and after them.
+        inhibit = getattr(pisi.util, "systemd_inhibit", None)
+        awake = inhibit("Changing installed software") if inhibit and not TEST_MODE else None
+
+    try:
+        for i, (step, arg) in enumerate(plan):
+            try:
+                if changes and before is None and step in PACKAGE_STEPS:
+                    if req["install_files"]:
+                        copies = copy_files(req["install_files"])
+                        plan = [(s, copies if s == "install_files" else a) for s, a in plan]
+                        changes = [p for p in plan if p[0] in PACKAGE_STEPS]
+                        arg = plan[i][1]
+                    before = set(api.list_installed())
+                    survey(api, changes, req["expect"])
+                    offered = offered_releases(changes)
+                elif step == "install_files":
+                    arg = copies
+                run_step(api, step, arg, req["expect"], dry_run)
+            except pisi.errors.AnotherInstanceError as e:
+                fail("locked", e)
+            except pisi.errors.PrivilegeError as e:
+                fail("not_root", e)
+            except SystemExit:
+                raise
+            except Unsure as e:
+                fail("unsure", e)
+            except pisi.Error as e:
+                fail("eopkg", e)
+            except Exception as e:  # always end with a valid event
+                fail("eopkg", f"{type(e).__name__}: {e}")
+    finally:
+        if STATE["copies"]:
+            shutil.rmtree(STATE["copies"], ignore_errors=True)
+
+    run_pending_usysconf()
+    if changes and not dry_run:
+        check_outcome(api, changes, req["expect"], before, offered)
+    if not dry_run and (any(step == "verify" for step, _arg in plan) or not STATE["was_unfinished"]):
+        # An earlier interrupted change is settled only by checking the packages.
+        mark_unfinished(False)
+    del awake
+    emit(ev="done", ok=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

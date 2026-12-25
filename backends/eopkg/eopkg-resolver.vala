@@ -1,8 +1,10 @@
 /*
- * Works out plans and helper requests from one IndexSnapshot. Close enough
- * to eopkg for the confirmation dialog; eopkg makes the final decisions.
+ * Works out plans and helper requests from one IndexSnapshot, following
+ * eopkg's rules. The request says what the plan holds, and the helper compares
+ * that with eopkg's own planner: if eopkg would do more, nothing runs and
+ * add_unplanned () completes the plan for another confirmation.
  */
-namespace SolusSM.Eopkg {
+namespace SolSM.Eopkg {
 
     internal class Resolver {
         private EopkgBackend be;
@@ -25,6 +27,7 @@ namespace SolusSM.Eopkg {
          */
         public Plan plan (PackageAction[] actions) throws Error {
             var plan = new Plan (be.id);
+            bool extra = false;   // a file or a build needs something from the repositories
             var seen = new GenericSet<string> (str_hash, str_equal);
             var queue = new Queue<string> ();
             bool tool_queued = false;
@@ -48,20 +51,23 @@ namespace SolusSM.Eopkg {
                 }
                 if (file != null) {
                     var rec = file.entry.available;
-                    plan.to_install.add (be.make_package (s, rec.name, file.entry, now, id));
+                    var p = be.make_package (s, rec.name, file.entry, now, id);
+                    if (p.installed_version != null) plan.to_upgrade.add (p); else plan.to_install.add (p);
                     plan.warn (WarningKind.FROM_FILE, { rec.name, Path.get_basename (file.path) });
                     seen.add (rec.name);
-                    add_deps (rec.name, rec, plan, queue);
+                    extra |= add_deps (rec.name, rec.depends, rec.depends_min, plan, queue);
                     continue;
                 }
                 var e = s.lookup (id);
                 if (a.kind == ActionKind.INSTALL && (e == null || e.available == null) && !s.is_installed (id)) {
                     var prov = be.catalog_provider (id);
                     if (prov != null) {
-                        plan.to_install.add (be.catalog_package (prov, prov.lookup (id)));
+                        var info = prov.lookup (id);
+                        plan.to_install.add (be.catalog_package (prov, info));
                         plan.download_size_unknown = true;
                         seen.add (id);
                         want_build_tool ();
+                        extra |= tool_queued | add_deps (id, info.depends, info.depends_min, plan, queue);
                         continue;
                     }
                 }
@@ -75,6 +81,16 @@ namespace SolusSM.Eopkg {
                     break;
                 case ActionKind.UPGRADE:
                     if (!be.is_update (id, e)) { plan.warn (WarningKind.NO_UPDATE, { id }); break; }
+                    if (e.origin == Origin.EXTERNAL) {
+                        if (seen.contains (id)) break;
+                        seen.add (id);
+                        if (!be.buildable (e)) { plan.warn (WarningKind.NO_RECIPE, { id }); break; }
+                        plan.to_upgrade.add (pkg (id, e));
+                        plan.download_size_unknown = true;
+                        want_build_tool ();
+                        extra |= tool_queued | add_deps (id, e.ext.depends, e.ext.depends_min, plan, queue);
+                        break;
+                    }
                     queue.push_tail (id);
                     break;
                 case ActionKind.REINSTALL:
@@ -91,6 +107,8 @@ namespace SolusSM.Eopkg {
                 }
             }
 
+            if (queue.length > 0) add_implied (actions, extra, plan, queue);
+
             // Dependencies for install and upgrade.
             string? name;
             while ((name = queue.pop_head ()) != null) {
@@ -99,33 +117,87 @@ namespace SolusSM.Eopkg {
                 var e = s.lookup (name);
                 var p = pkg (name, e);
 
-                if (e.origin == Origin.EXTERNAL) {
-                    if (!be.buildable (e)) {
-                        plan.warn (WarningKind.NO_RECIPE, { name });
-                        continue;
-                    }
-                    // Built from its recipe, which handles its own dependencies.
-                    plan.to_upgrade.add (p);
-                    plan.download_size_unknown = true;
-                    want_build_tool ();
-                    continue;
-                }
                 if (e.installed == null) plan.to_install.add (p);
                 else plan.to_upgrade.add (p);
 
-                add_deps (name, e.available, plan, queue);
+                add_deps (name, e.available.depends, e.available.depends_min, plan, queue);
             }
 
-            if (plan.to_remove.length > 0) collect_unneeded (plan);
+            // Only when all that was asked for is removing. After an update, new versions may need what
+            // nothing installed needs now. Maintenance offers what is left over then.
+            bool only_removes = actions.length > 0;
+            foreach (var a in actions) only_removes &= a.kind == ActionKind.REMOVE;
+            if (only_removes) collect_unneeded (plan);
             add_sizes (plan);
             return plan;
         }
 
-        /* Queues rec's dependencies that are missing or too old; warns about ones no repo has. */
-        private void add_deps (string name, PisiRecord rec, Plan plan, Queue<string> queue) {
-            for (uint i = 0; i < rec.depends.length; i++) {
-                var dep = rec.depends[i];
-                int min = rec.depends_min[i];
+        /*
+         * What eopkg adds to every install and upgrade: missing or outdated base
+         * packages. To upgrades also the packages that replace installed ones,
+         * and the removal of installed packages the repository retired.
+         * extra: something else needs packages from the repositories.
+         */
+        private void add_implied (PackageAction[] actions, bool extra, Plan plan, Queue<string> queue) {
+            bool from_repo = extra, upgrade = false;
+            foreach (var a in actions) {
+                var e = s.lookup (a.pkg_ref.id);
+                if (e == null || e.available == null || a.kind == ActionKind.REMOVE) continue;
+                from_repo = true;
+                upgrade |= a.kind == ActionKind.UPGRADE && be.is_update (a.pkg_ref.id, e);
+            }
+            if (!from_repo) return;
+            var gone = new GenericSet<string> (str_hash, str_equal);
+            foreach (var p in plan.to_remove) gone.add (p.pkg_ref.id);
+            foreach (var e in s.entries.get_values ()) {
+                if (e.available != null) {
+                    var name = e.available.name;
+                    bool base_system = e.available.part_of == SYSTEM_BASE
+                        && (e.installed == null || (e.origin == Origin.REPO && be.is_update (name, e)));
+                    if (base_system || (upgrade && replaces_installed (e.available))) queue.push_tail (name);
+                }
+                if (upgrade && e.installed != null && e.obsolete && !gone.contains (e.installed.name))
+                    plan.to_remove.add (pkg (e.installed.name, e));
+            }
+        }
+
+        private bool replaces_installed (PisiRecord rec) {
+            foreach (var r in rec.replaces) {
+                var old = s.lookup (r.name);
+                if (old != null && old.installed != null && old.installed.release >= r.from && old.installed.release <= r.to)
+                    return true;
+            }
+            return false;
+        }
+
+        /* Completes a plan with what the helper found out from eopkg. */
+        public void add_unplanned (Plan plan, string[] install, string[] upgrade, string[] remove) {
+            foreach (var n in install) plan.to_install.add (known_or_named (n, PackageState.AVAILABLE));
+            foreach (var n in upgrade) plan.to_upgrade.add (known_or_named (n, PackageState.UPDATABLE));
+            foreach (var n in remove) plan.to_remove.add (known_or_named (n, PackageState.INSTALLED));
+            string[] all = {};
+            foreach (var n in install) all += n;
+            foreach (var n in upgrade) all += n;
+            foreach (var n in remove) all += n;
+            plan.warn (WarningKind.ALSO_NEEDED, all);
+            add_sizes (plan);
+        }
+
+        private Package known_or_named (string name, PackageState state) {
+            var e = s.lookup (name);
+            if (e != null) return pkg (name, e);
+            var p = new Package (new PackageRef (be.id, name), SourceKind.SYSTEM, name);
+            p.state = state;
+            return p;
+        }
+
+        /* Queues dependencies that are missing or too old; warns about ones no repo has. True if it queued any. */
+        private bool add_deps (string name, GenericArray<string> depends, GenericArray<int> depends_min, Plan plan,
+                               Queue<string> queue) {
+            uint had = queue.length;
+            for (uint i = 0; i < depends.length; i++) {
+                var dep = depends[i];
+                int min = depends_min[i];
                 var de = s.lookup (dep);
                 if (de == null || (de.installed == null && de.available == null)) {
                     plan.warn (WarningKind.DEPENDENCY_UNAVAILABLE, { name, dep });
@@ -138,6 +210,7 @@ namespace SolusSM.Eopkg {
                         plan.warn (WarningKind.DEPENDENCY_TOO_OLD, { name, dep, min.to_string () });
                 }
             }
+            return queue.length > had;
         }
 
         private void add_sizes (Plan plan) {
@@ -152,9 +225,11 @@ namespace SolusSM.Eopkg {
             }
             foreach (var p in plan.to_upgrade) {
                 if (!cached (cache, p.pkg_ref.id)) dl += p.download_size;
-                var e = s.lookup (p.pkg_ref.id);
-                if (e != null && e.available != null && e.installed != null)
-                    delta += (int64) e.available.installed_size - (int64) e.installed.installed_size;
+                var file = be.opened_file (p.pkg_ref.id);
+                var e = s.lookup (p.name);
+                var after = file != null ? file.entry.available : (e != null ? e.available : null);
+                if (e != null && after != null && e.installed != null)
+                    delta += (int64) after.installed_size - (int64) e.installed.installed_size;
                 reboot |= p.needs_reboot;
             }
             foreach (var p in plan.to_remove) delta -= (int64) p.installed_size;
@@ -250,14 +325,15 @@ namespace SolusSM.Eopkg {
          * builds aren't replaced. Null if there is nothing to do.
          */
         public Json.Node? request (Plan plan) {
-            string[] install = {}, reinstall = {}, upgrade = {}, remove = {}, files = {};
+            string[] install = {}, reinstall = {}, upgrade = {}, remove = {};
+            OpenedFile[] files = {};
             string[] build_names = {}, build_urls = {};
             bool tool = false;
             foreach (var a in plan.requested) {
                 var id = a.pkg_ref.id;
                 var file = be.opened_file (id);
                 if (file != null) {
-                    if (a.kind == ActionKind.INSTALL) { files += file.path; continue; }   // eopkg installs its dependencies
+                    if (a.kind == ActionKind.INSTALL) { files += file; continue; }   // eopkg installs its dependencies
                     id = file.entry.available.name;
                 }
                 var e = s.lookup (id);
@@ -294,7 +370,16 @@ namespace SolusSM.Eopkg {
             add_list (b, "reinstall", reinstall);
             add_list (b, "upgrade", upgrade);
             add_list (b, "remove", remove);
-            add_list (b, "install_files", files);
+            if (files.length > 0) {
+                b.set_member_name ("install_files").begin_array ();
+                foreach (var f in files) {
+                    b.begin_object ();
+                    b.set_member_name ("path").add_string_value (f.path);
+                    b.set_member_name ("sha256").add_string_value (f.sha256);
+                    b.end_object ();
+                }
+                b.end_array ();
+            }
             if (build_names.length > 0) {
                 b.set_member_name ("third_party").begin_array ();
                 for (int i = 0; i < build_names.length; i++) {
@@ -305,8 +390,24 @@ namespace SolusSM.Eopkg {
                 }
                 b.end_array ();
             }
+            add_expect (b, names (plan.to_install), names (plan.to_upgrade), names (plan.to_remove));
             b.end_object ();
             return b.get_root ();
+        }
+
+        /* Everything the user agreed to. The helper stops if eopkg would do more. */
+        public static void add_expect (Json.Builder b, string[] install, string[] upgrade, string[] remove) {
+            b.set_member_name ("expect").begin_object ();
+            add_list (b, "install", install);
+            add_list (b, "upgrade", upgrade);
+            add_list (b, "remove", remove);
+            b.end_object ();
+        }
+
+        private static string[] names (GenericArray<Package> list) {
+            string[] r = {};
+            foreach (var p in list) r += p.name;
+            return r;
         }
 
         private static void add_list (Json.Builder b, string key, string[] items) {

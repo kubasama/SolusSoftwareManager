@@ -3,8 +3,8 @@
  * history and rolling back, package files and the lock, in a temporary
  * state folder. A backend's own tests belong in its folder like this one.
  */
-using SolusSM;
-using SolusSM.Test;
+using SolSM;
+using SolSM.Test;
 
 class Sink : Object, ProgressSink {
     public GenericArray<string> lines = new GenericArray<string> ();
@@ -134,7 +134,7 @@ async void run (string repo, string state) {
 
 int main (string[] args) {
     string state;
-    try { state = DirUtils.make_tmp ("solus-sm-example-XXXXXX"); } catch (Error e) { print ("%s\n", e.message); return 1; }
+    try { state = DirUtils.make_tmp ("sol-sm-example-XXXXXX"); } catch (Error e) { print ("%s\n", e.message); return 1; }
     var loop = new MainLoop ();
     run.begin (args[1], state, () => loop.quit ());
     loop.run ();

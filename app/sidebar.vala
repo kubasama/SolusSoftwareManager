@@ -1,5 +1,5 @@
 /* Like Gtk.StackSidebar, with counts next to page names. Pages in `bottom` go at the bottom. */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public class Sidebar : Gtk.Box {
         private Gtk.ListBox top_list;

@@ -1,8 +1,8 @@
 /* Grouping apps across sources, and source kinds. */
-using SolusSM;
-using SolusSM.App;
-using SolusSM.Test;
-using SolusSM.Mock;
+using SolSM;
+using SolSM.App;
+using SolSM.Test;
+using SolSM.Mock;
 
 Package solus (string name, string? appstream_id = null, PackageState st = PackageState.AVAILABLE) {
     var p = pkg ("eopkg", SourceKind.SYSTEM, name, name, st);

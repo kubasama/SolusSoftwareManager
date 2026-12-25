@@ -1,7 +1,7 @@
 /* Text for the UI: sizes and download totals. */
-using SolusSM;
-using SolusSM.App;
-using SolusSM.Test;
+using SolSM;
+using SolSM.App;
+using SolSM.Test;
 
 int main () {
     Intl.setlocale (LocaleCategory.ALL, "C");
@@ -34,7 +34,7 @@ int main () {
     check (Format.warning (new PlanWarning (WarningKind.FULL_SYSTEM_ACCESS, { "code" })).has_prefix ("code uses classic"),
            "classic confinement warning");
     check (Format.fact_value (new Fact (FactKind.INSTALLATION, Scope.USER)) == "Current user", "user installation");
-    check (Format.fact_label (FactKind.APPLIED_ON_RESTART) == "Applied"
+    check (Format.fact_label (new Fact (FactKind.APPLIED_ON_RESTART)) == "Applied"
            && Format.fact_value (new Fact (FactKind.APPLIED_ON_RESTART)) == "on the next restart", "valueless fact");
     var base_pkg = new Package (new PackageRef ("eopkg", "glibc"), SourceKind.SYSTEM, "glibc");
     check (Format.removal_blocked (base_pkg) == "", "removable by default");

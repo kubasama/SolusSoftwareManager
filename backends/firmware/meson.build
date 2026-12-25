@@ -7,13 +7,13 @@ if firmware_enabled
     'fwupd-backend.vala',
     'register.vala',
     compat_vapis,
-    dependencies: [solussm_dep, fw_json],
+    dependencies: [solsm_dep, fw_json],
   )
   firmware_dep = declare_dependency(link_with: libfirmware_backend,
-    dependencies: [solussm_dep, fw_json],
+    dependencies: [solsm_dep, fw_json],
     include_directories: include_directories('.'))
   backend_deps += firmware_dep
-  backend_registrars += 'SolusSM.Firmware.register'
+  backend_registrars += 'SolSM.Firmware.register'
 
   # A fake fwupdmgr (Python) with two devices, one needing a restart.
   test('firmware', executable('test-firmware', 'tests/test-firmware.vala', test_check, dependencies: [firmware_dep]),

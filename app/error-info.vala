@@ -1,5 +1,5 @@
 /* Turns an error and the operation's log into a message, a hint and an action. */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public enum ErrorAction { NONE, RETRY, MAINTENANCE, UPDATES }
 
@@ -45,7 +45,7 @@ namespace SolusSM.App {
         private static unowned Rule[] all_rules () {
             if (rules == null) rules = {
                 new Rule (_("Not enough disk space"), _("Free up space and try again."), ErrorAction.MAINTENANCE,
-                          { "no space left", "enospc", "not enough space", "not enough free space", "disk full",
+                          { "no space left", "enospc", "not enough space", "not enough free space", "disk full", "insufficient space",
                             "disk quota exceeded" }),
                 new Rule (_("Another package manager is busy"), _("Wait for it to finish and try again."), ErrorAction.RETRY,
                           { "locked", "another instance", "database is locked", "snap-change-conflict",
@@ -99,6 +99,25 @@ namespace SolusSM.App {
             if (e is BackendError.NOT_AUTHORIZED) {
                 info.title = _("Canceled");
                 info.message = _("Authorization was canceled. Nothing was changed.");
+                info.cancelled = true;
+                info.action = ErrorAction.NONE;
+                return info;
+            }
+            if (e is IOError.CANCELLED) {
+                info.title = _("Canceled");
+                info.message = "";
+                info.cancelled = true;
+                info.action = ErrorAction.NONE;
+                return info;
+            }
+            if (e is BackendError.UNSURE) {
+                info.title = _("Stopped to be safe");
+                info.action = ErrorAction.NONE;
+                return info;
+            }
+            if (e is BackendError.PLAN_CHANGED) {
+                info.title = _("Canceled");
+                info.message = _("The longer list of changes was not confirmed, so none of it was done.");
                 info.cancelled = true;
                 info.action = ErrorAction.NONE;
                 return info;

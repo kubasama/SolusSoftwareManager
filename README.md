@@ -1,4 +1,4 @@
-<h1 align="center">Software for Solus</h1>
+<h1 align="center">Sol Software Manager</h1>
 
 <p align="center">
   A software manager and updater for <a href="https://getsol.us">Solus</a>, written in Vala and GTK3 for the Budgie desktop,
@@ -49,34 +49,47 @@
 
 ## Install
 
-Download the `.eopkg` from the [latest release](https://github.com/kubasama/SolusSoftwareManager/releases/latest), then:
+Download the `.eopkg` from the [latest release](https://github.com/kubasama/SolSoftwareManager/releases/latest), then:
 
 ```sh
-sudo eopkg it ~/PathToDownload/solus-sm-*.eopkg
+sudo eopkg it ~/PathToDownload/sol-sm-*.eopkg
 ```
 
-The app is called **Software** in the menu (`solus-sm` from a terminal).
+The app is called **Software Manager** in the menu (`sol-sm` from a terminal).
 
 ## Update
 
-New versions are published on the [Releases](https://github.com/kubasama/SolusSoftwareManager/releases) page.
+New versions are published on the [Releases](https://github.com/kubasama/SolSoftwareManager/releases) page.
 To be notified, use **Watch → Custom → Releases** on this repository. Download the new `.eopkg` and install it
 the same way; eopkg replaces the installed version and the settings are kept:
 
 ```sh
-pkill -x solus-sm
-sudo eopkg it ~/PathToDownload/solus-sm-*.eopkg
+pkill -x sol-sm
+sudo eopkg it ~/PathToDownload/sol-sm-*.eopkg
 ```
 
-The background update check (`solus-sm-notifier`) switches to the new version at the next login.
+The background update check (`sol-sm-notifier`) switches to the new version by itself. It checks every 6 hours unless
+Preferences say otherwise, starting 5 minutes after login.
+
+### From Solus Software Manager (0.2.0 and older)
+
+The project was called Solus Software Manager, and its package `solus-sm`. Installing `sol-sm` removes the old
+package, and the settings, cached data and file associations move over on the first start:
+
+```sh
+pkill '^solus-sm'
+sudo eopkg it ~/PathToDownload/sol-sm-*.eopkg
+```
+
+Pin the app again if it was pinned to a panel. Background checks start again at the next login.
 
 ## Uninstall
 
 ```sh
-sudo eopkg rm solus-sm
+sudo eopkg rm sol-sm
 ```
 
-Settings stay in `~/.config/solus-sm` and cached data in `~/.cache/solus-sm`; delete those folders to remove them too.
+Settings stay in `~/.config/sol-sm` and cached data in `~/.cache/sol-sm`; delete those folders to remove them too.
 
 ## Build from source
 
@@ -95,7 +108,7 @@ display; `meson test -C build --no-suite session` skips them, as the package bui
 Optional parts are switched with Meson options (`meson configure build` lists them): `eopkg`, `third_party`,
 `flatpak`, `snap`, `firmware`, `sync_notes`, `app`. Each one is `auto` by default.
 
-To try the interface on demo data without touching the system, run `./build/app/solus-sm-mock`.
+To try the interface on demo data without touching the system, run `./build/app/sol-sm-mock`.
 
 ## Package
 
@@ -105,7 +118,7 @@ To try the interface on demo data without touching the system, run `./build/app/
 
 ```sh
 sudo eopkg it ypkg fakeroot
-packaging/build-local.sh        # packaging/solus-sm-<version>-<release>-1-x86_64.eopkg
+packaging/build-local.sh        # packaging/sol-sm-<version>-<release>-1-x86_64.eopkg
 ```
 
 `packaging/release.sh` fills package.yml in for a tagged release and builds it with solbuild:
@@ -117,7 +130,7 @@ mkdir -p ~/.config/solus && printf '[Packager]\nName=Your Name\nEmail=you@exampl
 
 # per release: version in meson.build + <release> in data/*.metainfo.xml, then
 git tag v0.1.0 && git push origin main v0.1.0
-packaging/release.sh            # builds packaging/solus-sm-<version>-<release>-1-x86_64.eopkg
+packaging/release.sh            # builds packaging/sol-sm-<version>-<release>-1-x86_64.eopkg
 packaging/release.sh --publish  # also creates the GitHub release and attaches the .eopkg (needs gh)
 ```
 
@@ -133,15 +146,21 @@ packaging/release.sh --publish  # also creates the GitHub release and attaches t
 
 ## Other distributions
 
-Software is made for Solus, but the app's code outside `backends/` doesn't depend on it. The build picks up every folder in
-`backends/` that has a `meson.build`, and each folder registers itself. Another distribution can use the app by
-adding its own folders and switching the Solus ones off with `-Deopkg=disabled`. That also turns off the Third Party
-recipes and the weekly sync notes.
+The app is made for Solus first, but its own code depends on no distribution. Everything specific comes from modules, and
+the build picks up every module folder on its own:
 
-- `backends/example` is the place to start: a complete package manager for a made-up distribution, kept in JSON
-  files. Its README lists every hook and where the app uses it. It is built only with `-Dexamples=true`.
-- `backends/example-notes` shows release notes above the updates. It is a simpler version of `backends/sync-notes`,
-  which shows the weekly Solus blog post. A folder that builds on another one names it in a file called `extends`.
+- `backends/`: package managers. Another distribution adds its own folder and builds with `-Deopkg=disabled`, which also
+  leaves out the Third Party recipes, a plugin inside `backends/eopkg`.
+- `notes/`: news on the Updates page, such as the weekly Solus sync notes. They know no package manager and appear only on
+  the distribution they are for.
+- `pages/`: views of their own in the sidebar, for example a distribution upgrade. None is built for Solus.
+
+No module depends on another. To start:
+
+- `backends/example` is a complete package manager for a made-up distribution, kept in JSON files. Its README lists every
+  hook and where the app uses it. It is built only with `-Dexamples=true`.
+- `notes/example-notes` is the same for news. `notes/README.md` describes the contract.
+- `pages/example-upgrade` is the same for a page, described in `pages/README.md`.
 - `backends/eopkg` is the real thing for Solus: a root helper behind polkit, and its package database read directly.
 
 ## License

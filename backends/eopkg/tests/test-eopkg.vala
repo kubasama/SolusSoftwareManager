@@ -1,5 +1,5 @@
 /* Runs the eopkg backend against a fixture root (or "/" on a real Solus box). */
-using SolusSM;
+using SolSM;
 
 [CCode (cname = "flock", cheader_filename = "sys/file.h")]
 extern int t_flock (int fd, int op);
@@ -78,8 +78,16 @@ int main (string[] args) {
                             || installed.lookup ("firefox").source_key != "solus") { failures++; print ("  FAIL: source keys\n"); }
                         string keys = "";
                         foreach (var opt in be.source_options ()) keys += opt.key + ":" + opt.switch_kind.to_string () + " ";
-                        if (keys != "solus:SOLUS_SM_SOURCE_SWITCH_FIXED local:SOLUS_SM_SOURCE_SWITCH_LOCAL_BUILDS third:SOLUS_SM_SOURCE_SWITCH_CATALOG ") {
+                        if (keys != "solus:SOL_SM_SOURCE_SWITCH_FIXED local:SOL_SM_SOURCE_SWITCH_LOCAL_BUILDS third:SOL_SM_SOURCE_SWITCH_CATALOG ") {
                             failures++; print ("  FAIL: source options %s\n", keys);
+                        }
+                        var mine = installed.lookup ("my-budgie-tool");
+                        if (mine.launchable != "my.Tool.desktop" || mine.icon_name != "my-tool") {
+                            failures++; print ("  FAIL: a local package's menu entry: %s, %s\n", mine.launchable ?? "-", mine.icon_name ?? "-");
+                        }
+                        var game = installed.lookup ("game");
+                        if (game.launchable != null || (!game.is_local && game.icon_name != "game-icon")) {
+                            failures++; print ("  FAIL: a hidden menu entry gives an icon only: %s, %s\n", game.launchable ?? "-", game.icon_name ?? "-");
                         }
                         var fl = installed.lookup ("flash-player-npapi");
                         if (fl.origin != "local" || !fl.is_stale) { failures++; print ("  FAIL (test-eopkg.vala:83)\n"); }

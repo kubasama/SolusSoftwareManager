@@ -5,7 +5,7 @@
  * Package ids are "<installation>:<ref>", e.g. "system:app/org.gimp.GIMP/x86_64/stable".
  * libflatpak calls block, so everything that calls it runs through Async.
  */
-namespace SolusSM.Fp {
+namespace SolSM.Fp {
 
     internal class Entry {
         public string id;                  // "<inst>:<ref>"
@@ -32,6 +32,13 @@ namespace SolusSM.Fp {
         public Bytes? flatpakref = null;
         public string? file_name = null;
         public uint64 file_installed_size = 0;
+        /* A .flatpakrepo the file names for its runtime. */
+        public string? runtime_repo = null;
+        /* Addresses of the remotes its installation adds, as the plan said. No others are added. */
+        public GenericSet<string> new_remotes = new GenericSet<string> (str_hash, str_equal);
+        /* No longer updated by its remote, and the ref that replaces it, if any. */
+        public bool retired = false;
+        public string? moved_to = null;
     }
 
     public class FlatpakBackend : Object, Backend, SourceProvider, MaintenanceProvider, FileProvider {
@@ -57,7 +64,6 @@ namespace SolusSM.Fp {
             runtimes.color_of = KEY_APPS;
             return { apps, runtimes };
         }
-        public bool       exclusive    { get { return true; } }
 
         private GenericArray<Flatpak.Installation> installs = new GenericArray<Flatpak.Installation> ();
         private HashTable<string, Entry> entries = new HashTable<string, Entry> (str_hash, str_equal);
@@ -71,7 +77,6 @@ namespace SolusSM.Fp {
         private Entry? entry_of (string id) {
             return entries.lookup (id) ?? opened.lookup (id);
         }
-        private GenericArray<PackageSource> remotes = new GenericArray<PackageSource> ();
 
         public FlatpakBackend () {
             try {
@@ -130,7 +135,6 @@ namespace SolusSM.Fp {
 
         private void load_sync (Cancellable? c) throws Error {
             var fresh = new HashTable<string, Entry> (str_hash, str_equal);
-            var new_remotes = new GenericArray<PackageSource> ();
             string arch = Flatpak.get_default_arch ();
 
             foreach (var inst in installs) {
@@ -141,12 +145,6 @@ namespace SolusSM.Fp {
 
                 // Remotes and their AppStream data.
                 foreach (var r in inst.list_remotes (c)) {
-                    var src = new PackageSource (id, Scope.source_name (r.get_name (), iname == Scope.USER), r.get_url () ?? "");
-                    src.title = r.get_title () ?? r.get_name ();
-                    src.per_user = iname == Scope.USER;
-                    src.enabled = !r.get_disabled ();
-                    src.priority = r.get_prio ();
-                    new_remotes.add (src);
                     if (r.get_disabled ()) continue;
 
                     var dir = r.get_appstream_dir (arch);
@@ -190,6 +188,8 @@ namespace SolusSM.Fp {
                     e.app_id = ir.get_name ();
                     e.installed = ir;
                     e.remote = ir.get_origin ();
+                    e.retired = ir.get_eol () != null;
+                    if (e.kind == Flatpak.RefKind.APP) e.moved_to = ir.get_eol_rebase ();   // other apps may still use a runtime
                     if (e.kind == Flatpak.RefKind.APP) e.runtime = read_runtime (ir, c);
                 }
 
@@ -203,12 +203,24 @@ namespace SolusSM.Fp {
                         var next = offered (e, Flatpak.QueryFlags.ONLY_CACHED, c)
                                    ?? offered (e, Flatpak.QueryFlags.NONE, c);   // local remotes have no cached summary
                         if (next == null) continue;
+                        if (next.get_eol () != null) e.retired = true;
+                        if (e.kind == Flatpak.RefKind.APP && next.get_eol_rebase () != null) e.moved_to = next.get_eol_rebase ();
                         e.update_commit = next.get_commit ();
                         e.update_size = next.get_download_size ();
                         e.update_size_known = e.update_size > 0;
                     }
                 } catch (Error e) {
                     warning ("flatpak: checking updates (%s): %s", iname, e.message);
+                }
+
+                // Flatpak deletes a remote made for one app together with that app, and then
+                // can't install its successor from it (seen in 1.14).
+                foreach (var e in fresh.get_values ()) {
+                    if (e.moved_to == null || e.inst != inst) continue;
+                    bool own = true;
+                    try { own = inst.get_remote_by_name (e.remote, c).get_noenumerate (); } catch (Error err) { }
+                    if (!own) { e.has_update = true; continue; }   // the update is the move
+                    e.moved_to = null;
                 }
 
                 // Runtimes nothing uses anymore.
@@ -228,7 +240,6 @@ namespace SolusSM.Fp {
 
             lock (entries) {
                 entries = fresh;
-                remotes = new_remotes;
             }
         }
 
@@ -306,6 +317,7 @@ namespace SolusSM.Fp {
             pkg.is_runtime = e.kind == Flatpak.RefKind.RUNTIME;
             pkg.source_key = pkg.is_runtime ? KEY_RUNTIMES : KEY_APPS;
             pkg.runtime = e.runtime;
+            pkg.is_obsolete = ir != null && e.retired && e.moved_to == null;
             if (e.has_update && e.update_size_known) {
                 pkg.download_size = e.update_size;
                 pkg.size_is_maximum = true;   // only what changed is fetched
@@ -364,6 +376,7 @@ namespace SolusSM.Fp {
             e.kind = b.get_kind ();
             e.app_id = b.get_name ();
             e.file_installed_size = b.get_installed_size ();
+            e.runtime_repo = b.get_runtime_repo_url ();
             var meta = new KeyFile ();
             try {
                 var m = b.get_metadata ();
@@ -377,7 +390,7 @@ namespace SolusSM.Fp {
             var icon = b.get_icon (64);
             if (icon != null) {
                 // Cached under the app id so the list and details pages can load it like any icon.
-                var dir = Path.build_filename (Environment.get_user_cache_dir (), "solus-sm", "opened");
+                var dir = Path.build_filename (Environment.get_user_cache_dir (), "sol-sm", "opened");
                 DirUtils.create_with_parents (dir, 0755);
                 var path = Path.build_filename (dir, e.app_id + ".png");
                 FileUtils.set_data (path, icon.get_data ());
@@ -395,6 +408,7 @@ namespace SolusSM.Fp {
             string branch = kf.has_key (G, "Branch") ? kf.get_string (G, "Branch") : "master";
             bool runtime = kf.has_key (G, "IsRuntime") && kf.get_boolean (G, "IsRuntime");
             e.flatpakref = bytes;
+            if (kf.has_key (G, "RuntimeRepo")) e.runtime_repo = kf.get_string (G, "RuntimeRepo");
             e.app_id = name;
             e.kind = runtime ? Flatpak.RefKind.RUNTIME : Flatpak.RefKind.APP;
             e.ref_str = "%s/%s/%s/%s".printf (runtime ? "runtime" : "app", name, arch, branch);
@@ -405,6 +419,65 @@ namespace SolusSM.Fp {
             if (kf.has_key (G, "Description")) info.description = kf.get_string (G, "Description");
             if (kf.has_key (G, "Homepage")) info.homepage = kf.get_string (G, "Homepage");
             e.info = info;
+        }
+
+        /* Two spellings of one address. */
+        private static string same_url (string url) {
+            return url.has_suffix ("/") ? url.substring (0, url.length - 1) : url;
+        }
+
+        /*
+         * The remotes that installing an opened file adds: the app's own, where its updates come
+         * from, and the one its runtime comes from. Both stay, so the plan names them.
+         */
+        private async void find_new_remotes (Entry e, Plan plan, Cancellable? c) throws Error {
+            string[] wanted = {};
+            if (e.flatpakref != null) {
+                var kf = new KeyFile ();
+                kf.load_from_bytes (e.flatpakref, KeyFileFlags.NONE);
+                if (kf.has_key ("Flatpak Ref", "Url")) wanted += kf.get_string ("Flatpak Ref", "Url");
+            } else if (e.bundle != null) {
+                var origin = new Flatpak.BundleRef (e.bundle).get_origin ();
+                if (origin != null) wanted += origin;
+            }
+            if (e.runtime_repo != null && e.runtime_repo != "") {
+                // If it can't be read, its own address is shown, and no remote is added for it.
+                wanted += (yield repo_url (e.runtime_repo, c)) ?? e.runtime_repo;
+            }
+            var known = new GenericSet<string> (str_hash, str_equal);
+            yield Async.exec (() => {
+                foreach (var r in e.inst.list_remotes (c)) if (r.get_url () != null) known.add (same_url (r.get_url ()));
+            }, c);
+            e.new_remotes.remove_all ();
+            foreach (var url in wanted) {
+                if (url == "" || known.contains (same_url (url)) || e.new_remotes.contains (same_url (url))) continue;
+                e.new_remotes.add (same_url (url));
+                plan.warn (WarningKind.OWN_TEXT, { _("Also adds the Flatpak remote %s.").printf (url) });
+            }
+        }
+
+        /* The address in a .flatpakrepo file, null if it can't be read. */
+        private static async string? repo_url (string address, Cancellable? c) {
+            string path;
+            try {
+                FileUtils.close (FileUtils.open_tmp ("sol-sm-XXXXXX.flatpakrepo", out path));
+            } catch (FileError e) { return null; }
+            string? url = null;
+            if (yield Web.download (address, path, 1024 * 1024, c)) {
+                try {
+                    var kf = new KeyFile ();
+                    kf.load_from_file (path, KeyFileFlags.NONE);
+                    url = kf.get_string ("Flatpak Repo", "Url");
+                } catch (Error e) { debug ("%s: %s", address, e.message); }
+            }
+            FileUtils.remove (path);
+            return url;
+        }
+
+        /* "org.gimp.GIMP" of "app/org.gimp.GIMP/x86_64/stable" */
+        private static string id_of (string ref_str) {
+            var parts = ref_str.split ("/");
+            return parts.length == 4 ? parts[1] : ref_str;
         }
 
         /* Reads */
@@ -468,7 +541,7 @@ namespace SolusSM.Fp {
                 d.screenshots = e.info.screenshots;
                 d.captions = e.info.captions;
             }
-            d.add_fact (FactKind.REF, e.ref_str);
+            d.add_own_fact (_("Flatpak ref"), e.ref_str);
             d.add_fact (FactKind.INSTALLATION, e.inst_name);
             if (e.remote != null) d.add_fact (FactKind.REMOTE, e.remote);
             return d;
@@ -535,6 +608,9 @@ namespace SolusSM.Fp {
                         break;
                     case ActionKind.UPGRADE:
                         if (e.has_update) plan.to_upgrade.add (pkg);
+                        if (e.has_update && e.moved_to != null)
+                            /* Translators: an app's name, and the id of the app that replaces it. */
+                            plan.warn (WarningKind.OWN_TEXT, { _("%s has moved to %s, which replaces it and keeps its data.").printf (pkg.name, id_of (e.moved_to)) });
                         break;
                     case ActionKind.REMOVE:
                         if (e.installed != null) {
@@ -547,6 +623,11 @@ namespace SolusSM.Fp {
                         break;
                     }
                 }
+            }
+            foreach (var a in plan.requested) {
+                Entry? file;
+                lock (entries) { file = a.kind == ActionKind.INSTALL ? entry_of (a.pkg_ref.id) : null; }
+                if (file != null && file.file_name != null) yield find_new_remotes (file, plan, c);
             }
             if (plan.to_install.length + plan.to_upgrade.length > 0) {
                 plan.warn (WarningKind.EXTRA_DOWNLOADS);
@@ -584,83 +665,133 @@ namespace SolusSM.Fp {
         }
 
         /* One FlatpakTransaction per installation, run on a thread. */
-        public async void execute (Plan plan, ProgressSink sink, Cancellable? c = null) throws Error {
-            var by_inst = new HashTable<string, GenericArray<PackageAction>> (str_hash, str_equal);
-            foreach (var a in plan.requested) {
-                var iname = Scope.of_package (a.pkg_ref.id);
-                var list = by_inst.lookup (iname);
-                if (list == null) { list = new GenericArray<PackageAction> (); by_inst.insert (iname, list); }
-                list.add (a);
+        /* Packages changed together: a transaction belongs to one installation. */
+        private class Job {
+            public Flatpak.Installation inst;
+            public GenericArray<PackageAction> actions = new GenericArray<PackageAction> ();
+            public Job (Flatpak.Installation inst) { this.inst = inst; }
+        }
+
+        private class Jobs {
+            public GenericArray<Job> all = new GenericArray<Job> ();
+            public int packages = 0;
+
+            public void add (Flatpak.Installation inst, PackageAction a) {
+                Job? job = null;
+                foreach (var j in all) if (j.inst == inst) job = j;
+                if (job == null) { job = new Job (inst); all.add (job); }
+                job.actions.add (a);
+                packages++;
             }
+        }
+
+        public async void execute (Plan plan, ProgressSink sink, Cancellable? c = null) throws Error {
             Error? err = null;
-            foreach (var iname in by_inst.get_keys ()) {
-                var inst = inst_by_name (iname);
-                if (inst == null) throw new BackendError.NOT_FOUND ("No %s flatpak installation", iname);
-                try {
-                    yield run_transaction (inst, by_inst.lookup (iname), sink, c);
-                } catch (Error e) {
-                    err = e;
-                    break;
-                }
+            try {
+                yield run_plan (plan, sink, c);
+            } catch (Error e) {
+                err = e;
             }
             try { yield load (null); } catch (Error e) { warning ("flatpak reload: %s", e.message); }
             if (err != null) throw err;
         }
 
         /*
-         * Removals run in one transaction. For a user installation, installs
-         * and updates run in two: the first only downloads and the second only
-         * deploys, so they show as separate Downloading and Installing steps.
-         * A system installation goes through Flatpak's system helper, which
+         * Step by step over all installations: removing, downloading,
+         * installing. For a user installation the last two are transactions of
+         * their own, one that only downloads and one that only deploys. A
+         * system installation goes through Flatpak's system helper, which
          * doesn't keep refs pulled without deploying, so there it is one
-         * transaction shown as Downloading until all of it is done.
+         * transaction, shown as Downloading until all of it is done. So are
+         * opened files, which carry the app themselves, and apps that moved to another
+         * id, where one is installed and the other removed.
          */
-        private async void run_transaction (Flatpak.Installation inst, GenericArray<PackageAction> actions,
-                                            ProgressSink sink, Cancellable? c) throws Error {
-            var removals = new GenericArray<PackageAction> ();
-            var changes = new GenericArray<PackageAction> ();
-            foreach (var a in actions) (a.kind == ActionKind.REMOVE ? removals : changes).add (a);
-            if (removals.length > 0)
-                yield run_flatpak_transaction (new_transaction (inst, removals, c), sink, c, Pass.REMOVE);
-            if (changes.length == 0) return;
-            bool from_file = false;
-            lock (entries) {
-                foreach (var a in changes) { var e = entry_of (a.pkg_ref.id); if (e != null && e.file_name != null) from_file = true; }
+        private async void run_plan (Plan plan, ProgressSink sink, Cancellable? c) throws Error {
+            var removals = new Jobs ();
+            var pulled = new Jobs ();
+            var direct = new Jobs ();
+            foreach (var a in plan.requested) {
+                var iname = Scope.of_package (a.pkg_ref.id);
+                var inst = inst_by_name (iname);
+                if (inst == null) throw new BackendError.NOT_FOUND ("No %s flatpak installation", iname);
+                bool in_one;
+                lock (entries) {
+                    var e = entry_of (a.pkg_ref.id);
+                    in_one = e != null && (e.file_name != null || (a.kind == ActionKind.UPGRADE && e.moved_to != null));
+                }
+                if (a.kind == ActionKind.REMOVE) removals.add (inst, a);
+                else if (inst.get_is_user () && !in_one) pulled.add (inst, a);
+                else direct.add (inst, a);
             }
-            // Files carry the app themselves, so there's no separate download to show.
-            if (!inst.get_is_user () || from_file) {
-                yield run_flatpak_transaction (new_transaction (inst, changes, c), sink, c, Pass.BOTH);
-                return;
+
+            yield run_jobs (removals, Pass.REMOVE, new StageProgress (sink, Phase.REMOVING, removals.packages), sink, c);
+            var download = new StageProgress (sink, Phase.DOWNLOADING, pulled.packages + direct.packages);
+            yield run_jobs (pulled, Pass.PULL, download, sink, c);
+            int only_pulled = download.done;
+            yield run_jobs (direct, Pass.BOTH, download, sink, c);
+            int installed = download.done - only_pulled;
+            if (installed > 0) {
+                sink.set_phase (Phase.INSTALLING);
+                sink.set_counts (installed, installed + pulled.packages);
             }
-            var pull = new_transaction (inst, changes, c);
-            pull.set_no_deploy (true);
-            yield run_flatpak_transaction (pull, sink, c, Pass.PULL);
-            var deploy = new_transaction (inst, changes, c);
-            deploy.set_no_pull (true);
-            yield run_flatpak_transaction (deploy, sink, c, Pass.DEPLOY);
+            var install = new StageProgress (sink, Phase.INSTALLING, pulled.packages, installed);
+            yield run_jobs (pulled, Pass.DEPLOY, install, sink, c);
+            if (installed > 0 && pulled.packages == 0) sink.set_progress (1.0);
+        }
+
+        private async void run_jobs (Jobs jobs, Pass pass, StageProgress stage, ProgressSink sink, Cancellable? c) throws Error {
+            foreach (var job in jobs.all) {
+                var t = new_transaction (job.inst, job.actions, c);
+                if (pass == Pass.PULL) t.set_no_deploy (true);
+                if (pass == Pass.DEPLOY) t.set_no_pull (true);
+                stage.begin (job.actions.length);
+                yield run_flatpak_transaction (t, stage, sink, c, pass);
+                stage.end ();
+            }
         }
 
         private Flatpak.Transaction new_transaction (Flatpak.Installation inst, GenericArray<PackageAction> actions,
                                                      Cancellable? c) throws Error {
             var t = new Flatpak.Transaction.for_installation (inst, c);
             t.add_default_dependency_sources ();
-            // A bundle or .flatpakref names the repository of the app or of its
-            // runtime. Installing it means adding that remote, as flatpak does when asked.
+            // Only the remotes and moves that the plan named.
+            var remotes = new GenericSet<string> (str_hash, str_equal);
+            var moves = new HashTable<string, string> (str_hash, str_equal);
             t.add_new_remote.connect ((reason, from, name, url) => {
-                debug ("adding remote %s (%s) for %s", name, url, from);
-                return true;
+                bool shown = remotes.contains (same_url (url));
+                if (!shown) warning ("flatpak: not adding the remote %s (%s) for %s, as it wasn't shown", name, url, from);
+                return shown;
+            });
+            t.end_of_lifed_with_rebase.connect ((remote, old, reason, successor, previous) => {
+                if (successor == null || moves.lookup (old) != successor) return false;   // an ordinary update for now
+                try {
+                    // The ids it had before, whose data the new one takes over.
+                    string[] ids = {};
+                    if (previous != null) foreach (var p in previous) ids += p;
+                    if (!(id_of (old) in ids)) ids += id_of (old);
+                    t.add_rebase (remote, successor, null, ids);
+                    t.add_uninstall (old);
+                    return true;
+                } catch (Error e) {
+                    warning ("flatpak: moving %s to %s: %s", old, successor, e.message);
+                    return false;
+                }
             });
             foreach (var a in actions) {
                 Entry? e;
                 lock (entries) { e = entry_of (a.pkg_ref.id); }
                 if (e == null) continue;
+                foreach (var url in e.new_remotes.get_values ()) remotes.add (url);
                 switch (a.kind) {
                 case ActionKind.INSTALL:
                     if (e.bundle != null) t.add_install_bundle (e.bundle, null);
                     else if (e.flatpakref != null) t.add_install_flatpakref (e.flatpakref);
                     else t.add_install (e.remote, e.ref_str, null);
                     break;
-                case ActionKind.UPGRADE:   t.add_update (e.ref_str, null, null); break;
+                case ActionKind.UPGRADE:
+                    if (e.moved_to != null) moves.insert (e.ref_str, e.moved_to);
+                    t.add_update (e.ref_str, null, null);
+                    break;
                 case ActionKind.REINSTALL: t.set_reinstall (true); t.add_install (e.remote, e.ref_str, null); break;
                 case ActionKind.REMOVE:    t.add_uninstall (e.ref_str); break;
                 }
@@ -671,15 +802,14 @@ namespace SolusSM.Fp {
         internal enum Pass { REMOVE, PULL, DEPLOY, BOTH }
 
         /*
-         * Runs a transaction under one step, with counts and, while
+         * Runs a transaction as part of a step, with counts and, while
          * downloading, the bytes of the current ref. The bar is weighted by
          * download size when the sizes are known. Also used by the unused
          * runtimes task.
          */
-        internal static async void run_flatpak_transaction (Flatpak.Transaction t, ProgressSink sink,
+        internal static async void run_flatpak_transaction (Flatpak.Transaction t, StageProgress stage, ProgressSink sink,
                                                             Cancellable? c, Pass pass = Pass.REMOVE) throws Error {
             bool downloading = pass == Pass.PULL || pass == Pass.BOTH;
-            var phase = pass == Pass.REMOVE ? Phase.REMOVING : downloading ? Phase.DOWNLOADING : Phase.INSTALLING;
             int n_ops = 0;
             int started = 0;
             uint64 total_bytes = 0;
@@ -697,8 +827,7 @@ namespace SolusSM.Fp {
                 uint64 size = op.get_download_size ();
                 uint64 before = done_bytes;
                 Idle.add (() => {
-                    sink.set_phase (phase);
-                    sink.set_counts (index, n_ops);
+                    stage.counts (index, n_ops);
                     sink.set_current_item (name);
                     sink.log_line ("%s %s".printf (pass == Pass.REMOVE ? "Removing" : downloading ? "Downloading" : "Installing", name));
                     return Source.REMOVE;
@@ -719,7 +848,7 @@ namespace SolusSM.Fp {
                             : format_size (bytes));
                     }
                     Idle.add (() => {
-                        sink.set_progress (double.min (overall, 1.0));
+                        stage.progress (overall);
                         sink.set_current_item (item);
                         return Source.REMOVE;
                     });
@@ -728,7 +857,12 @@ namespace SolusSM.Fp {
             t.operation_done.connect ((op, commit, result) => {
                 done_bytes += op.get_download_size ();
                 int done = started;
-                Idle.add (() => { sink.set_counts (done, n_ops); return Source.REMOVE; });
+                string? installed = pass == Pass.BOTH ? op.get_ref () : null;   // right after its download
+                Idle.add (() => {
+                    stage.counts (done, n_ops);
+                    if (installed != null) sink.log_line ("Installed " + installed);
+                    return Source.REMOVE;
+                });
             });
             t.operation_error.connect ((op, error, detail) => {
                 var msg = "%s: %s".printf (op.get_ref (), error.message);
@@ -741,12 +875,6 @@ namespace SolusSM.Fp {
                 yield Async.exec (() => t.run (c));
             } catch (Error e) {
                 err = e;
-            }
-            if (err == null && pass == Pass.BOTH) {
-                // Each ref was deployed right after its download.
-                sink.set_phase (Phase.INSTALLING);
-                sink.set_counts (n_ops, n_ops);
-                sink.set_progress (1.0);
             }
             if (err != null) {
                 if (err is IOError.CANCELLED) throw err;
@@ -764,12 +892,31 @@ namespace SolusSM.Fp {
 
         /* Sources and maintenance */
 
-        /* A copy, so callers can't change the loaded list. */
         public async GenericArray<PackageSource> list_sources (Cancellable? c = null) throws Error {
-            var r = new GenericArray<PackageSource> ();
-            lock (entries) { foreach (var s in remotes) r.add (s); }
-            return r;
+            return yield Async.run<GenericArray<PackageSource>> (() => read_remotes (c), c);
         }
+
+        /*
+         * The remotes from Flatpak's configuration. With installations of its
+         * own, so it is quick and current while load () works on the others.
+         */
+        private GenericArray<PackageSource> read_remotes (Cancellable? c) throws Error {
+            var list = new GenericArray<PackageSource> ();
+            foreach (var i in installs) {
+                bool user = i.get_is_user ();
+                var inst = user ? new Flatpak.Installation.user (c) : new Flatpak.Installation.system (c);
+                foreach (var r in inst.list_remotes (c)) {
+                    var src = new PackageSource (id, Scope.source_name (r.get_name (), user), r.get_url () ?? "");
+                    src.title = r.get_title () ?? r.get_name ();
+                    src.per_user = user;
+                    src.enabled = !r.get_disabled ();
+                    src.priority = r.get_prio ();
+                    list.add (src);
+                }
+            }
+            return list;
+        }
+
         /* Splits "flathub (system)" into remote and installation. */
         private void split_source (string source, out string remote, out Flatpak.Installation inst) throws Error {
             string iname;
@@ -865,7 +1012,7 @@ namespace SolusSM.Fp {
 
         public MaintenanceTask[] get_maintenance_tasks () {
             MaintenanceTask[] tasks = { new UnusedRuntimesTask (this) };
-            if (Environment.find_program_in_path ("flatpak") != null) tasks += new RepairTask (this);
+            if (FileUtils.test (RepairTask.SYSTEM_FLATPAK, FileTest.IS_EXECUTABLE)) tasks += new RepairTask (this);
             return tasks;
         }
 
@@ -919,7 +1066,7 @@ namespace SolusSM.Fp {
                 if (unused.length == 0) continue;
                 var t = new Flatpak.Transaction.for_installation (inst, c);
                 foreach (var u in unused) t.add_uninstall (u.format_ref ());
-                yield FlatpakBackend.run_flatpak_transaction (t, sink, c);
+                yield FlatpakBackend.run_flatpak_transaction (t, new StageProgress (sink, Phase.REMOVING, 0), sink, c);
             }
             try { yield backend.load (null); } catch (Error e) { }
         }
@@ -932,6 +1079,8 @@ namespace SolusSM.Fp {
      * (which asks for the password).
      */
     public class RepairTask : Object, MaintenanceTask {
+        /* What runs as root isn't looked up in the user's PATH. */
+        internal const string SYSTEM_FLATPAK = "/usr/bin/flatpak";
         private FlatpakBackend backend;
         private string? last = null;
         public RepairTask (FlatpakBackend b) { backend = b; }
@@ -961,31 +1110,27 @@ namespace SolusSM.Fp {
                 int n = 0;
                 yield Async.exec (() => { n = (int) inst.list_installed_refs (c).length; }, c);
                 if (n == 0) continue;
+                if (!inst.get_is_user () && !FileUtils.test (SYSTEM_FLATPAK, FileTest.IS_EXECUTABLE)) {
+                    sink.log_line ("[warning] %s not found".printf (SYSTEM_FLATPAK));
+                    continue;
+                }
                 string[] argv;
                 if (inst.get_is_user ()) argv = { "flatpak", "repair", "--user" };
-                else if (inst.get_id () == "default") argv = { "pkexec", "flatpak", "repair", "--system" };
-                else argv = { "pkexec", "flatpak", "repair", "--installation=" + inst.get_id () };
+                else if (inst.get_id () == "default") argv = { "pkexec", SYSTEM_FLATPAK, "repair", "--system" };
+                else argv = { "pkexec", SYSTEM_FLATPAK, "repair", "--installation=" + inst.get_id () };
                 sink.set_current_item (inst.get_display_name () ?? inst.get_id ());
-                yield run_logged (argv, sink, c);
+                yield repair (argv, !inst.get_is_user (), sink, c);
                 repaired++;
             }
             last = repaired == 0 ? _("No Flatpak apps are installed.") : _("Done");
             try { yield backend.load (null); } catch (Error e) { }
         }
 
-        /* Runs argv with its output in the log. pkexec's 126 and 127 mean no password was given. */
-        private static async void run_logged (string[] argv, ProgressSink sink, Cancellable? c) throws Error {
-            var p = SolusSM.Compat.subprocess_newv (argv, SubprocessFlags.STDOUT_PIPE | SubprocessFlags.STDERR_MERGE);
-            var lines = new DataInputStream (p.get_stdout_pipe ());
-            string? line;
-            while ((line = yield lines.read_line_utf8_async (Priority.DEFAULT, c)) != null) {
-                line = line.strip ();
-                if (line != "") sink.log_line (line);
-            }
-            yield p.wait_async (c);
-            int code = p.get_if_exited () ? p.get_exit_status () : -1;
+        /* Runs a repair with its output in the log. pkexec's 126 and 127 mean no password was given. */
+        private static async void repair (string[] argv, bool asks, ProgressSink sink, Cancellable? c) throws Error {
+            int code = (yield Command.run (argv, sink, c)).status;
             if (code == 0) return;
-            if (argv[0] == "pkexec" && (code == 126 || code == 127))
+            if (asks && (code == 126 || code == 127))
                 throw new IOError.PERMISSION_DENIED (_("The password wasn't given."));
             throw new IOError.FAILED (_("flatpak repair failed (exit code %d).").printf (code));
         }

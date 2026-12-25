@@ -1,8 +1,8 @@
 /*
- * Preferences in ~/.config/solus-sm/settings.ini. No GSettings schema, so
+ * Preferences in ~/.config/sol-sm/settings.ini. No GSettings schema, so
  * the app also runs from the build folder.
  */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public class Settings : Object {
         public bool check_on_start { get; set; default = true; }
@@ -23,9 +23,20 @@ namespace SolusSM.App {
             save ();
             source_order_changed ();
         }
-        /* The forum's weekly sync post on the Updates page. */
-        public bool show_sync_notes { get; set; default = true; }
-        /* Background checks by solus-sm-notifier, and how often in hours. */
+        /* Notes switched off in Preferences, by NotesProvider id. */
+        private GenericSet<string> notes_off = new GenericSet<string> (str_hash, str_equal);
+        public signal void notes_changed ();
+
+        public bool notes_enabled (string id) { return !notes_off.contains (id); }
+
+        public void set_notes_enabled (string id, bool on) {
+            if (on == notes_enabled (id)) return;
+            if (on) notes_off.remove (id); else notes_off.add (id);
+            save ();
+            notes_changed ();
+        }
+
+        /* Background checks by sol-sm-notifier, and how often in hours. */
         public bool background_check { get; set; default = true; }
         public int check_every_hours { get; set; default = 6; }
         /* Notify when the background check finds new updates. */
@@ -102,14 +113,13 @@ namespace SolusSM.App {
         public static Settings load () { return new Settings (); }
 
         public Settings () {
-            path = Path.build_filename (Environment.get_user_config_dir (), "solus-sm", "settings.ini");
+            path = Path.build_filename (Environment.get_user_config_dir (), "sol-sm", "settings.ini");
             var kf = new KeyFile ();
             try {
                 kf.load_from_file (path, KeyFileFlags.NONE);
             } catch (Error e) { /* first run: defaults */ }
             // One key at a time, so a bad value only affects that key.
             check_on_start = get_bool (kf, "updates", "check-on-start", check_on_start);
-            show_sync_notes = get_bool (kf, "updates", "sync-notes", show_sync_notes);
             notify_updates = get_bool (kf, "updates", "notify", notify_updates);
             background_check = get_bool (kf, "updates", "background", background_check);
             try { check_every_hours = int.max (1, kf.get_integer ("updates", "check-every-hours")); } catch (Error e) {}
@@ -126,6 +136,9 @@ namespace SolusSM.App {
             } catch (Error e) {}
             try { foreach (var c in kf.get_string_list ("browse", "catalogs")) if (c != "") catalogs.add (c); } catch (Error e) {}
             try { foreach (var c in kf.get_string_list ("sources", "disabled")) if (c != "") disabled.add (c); } catch (Error e) {}
+            try { foreach (var n in kf.get_string_list ("notes", "disabled")) if (n != "") notes_off.add (n); } catch (Error e) {}
+            // Up to 0.2.0 the sync notes had a switch of their own.
+            if (!get_bool (kf, "updates", "sync-notes", true)) notes_off.add ("sync-notes");
             show_local_builds = get_bool (kf, "sources", "show-local", show_local_builds);
             notify.connect (() => save ());
         }
@@ -143,7 +156,6 @@ namespace SolusSM.App {
             var kf = new KeyFile ();
             kf.set_boolean ("updates", "check-on-start", check_on_start);
             kf.set_string_list ("browse", "source-order", order);
-            kf.set_boolean ("updates", "sync-notes", show_sync_notes);
             kf.set_boolean ("updates", "notify", notify_updates);
             kf.set_boolean ("updates", "background", background_check);
             kf.set_integer ("updates", "check-every-hours", check_every_hours);
@@ -156,6 +168,9 @@ namespace SolusSM.App {
             foreach (var c in disabled.get_values ()) off += c;
             kf.set_string_list ("sources", "disabled", off);
             kf.set_boolean ("sources", "show-local", show_local_builds);
+            string[] quiet = {};
+            foreach (var n in notes_off.get_values ()) quiet += n;
+            kf.set_string_list ("notes", "disabled", quiet);
             try {
                 DirUtils.create_with_parents (Path.get_dirname (path), 0700);
                 FileUtils.set_contents (path, kf.to_data ());

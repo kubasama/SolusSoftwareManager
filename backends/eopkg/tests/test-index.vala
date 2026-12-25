@@ -2,8 +2,8 @@
  * The loader's caches and the backend's load coalescing, against a copy of
  * the fixture so the test can change files.
  */
-using SolusSM;
-using SolusSM.Test;
+using SolSM;
+using SolSM.Test;
 
 /* A reader that records element paths, for XmlReader itself. */
 class PathRecorder : XmlReader {
@@ -48,7 +48,7 @@ void remove_tree (string path) {
 string? tmp_root = null;
 
 async void run (string fixture) throws Error {
-    var root = DirUtils.make_tmp ("solus-sm-index-XXXXXX");
+    var root = DirUtils.make_tmp ("sol-sm-index-XXXXXX");
     tmp_root = root;
     copy_tree (fixture, root);
     var be = new Eopkg.EopkgBackend (root);

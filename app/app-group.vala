@@ -1,5 +1,5 @@
 /* Groups the same app from several sources into one entry, by AppStream id or name. */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public class AppGroup : Object {
         public GenericArray<Package> members = new GenericArray<Package> ();

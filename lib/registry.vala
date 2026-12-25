@@ -1,5 +1,5 @@
-/* Holds the backends and runs reads across all of them. The UI goes through this. */
-namespace SolusSM {
+/* Holds the backends and the notes, and runs reads across all of them. The UI goes through this. */
+namespace SolSM {
 
     public class BackendRegistry : Object {
         private GenericArray<Backend> all_backends = new GenericArray<Backend> ();
@@ -11,20 +11,19 @@ namespace SolusSM {
         /* A backend finished its first load, so pages can show its packages before the others are done. */
         public signal void backend_loaded (Backend b);
 
-        /* Called with every registered backend: see when_registered (). */
-        public delegate void BackendHook (Backend b);
-        private GenericArray<BackendHookBox> hooks = new GenericArray<BackendHookBox> ();
-
         /*
          * Adds b if its package manager is on this system. Backends are kept in
          * SourceKind order (system, Flatpak, Snap, firmware), which the Updates
          * page and notifications follow, whatever order they register in.
          */
         public void register (Backend b) {
+            if (get_backend (b.id) != null) {
+                warning ("two backends with the id %s, the second is ignored", b.id);
+                return;
+            }
             if (!b.is_available ()) return;
             insert_ordered (all_backends, b);
             insert_ordered (backends, b);
-            foreach (var h in hooks) h.hook (b);
         }
 
         private static void insert_ordered (GenericArray<Backend> list, Backend b) {
@@ -33,15 +32,23 @@ namespace SolusSM {
             list.insert ((int) i, b);
         }
 
-        /*
-         * Runs hook for every backend registered so far and every one registered
-         * later, so an extension (the weekly sync notes, Third Party recipes) can
-         * attach to the backend it extends whatever order they register in.
-         */
-        public void when_registered (owned BackendHook hook) {
-            var box = new BackendHookBox ((owned) hook);
-            hooks.add (box);
-            foreach (var b in all_backends) box.hook (b);
+        /* News for the Updates page (lib/notes.vala), in the order they register. */
+        private GenericArray<NotesProvider> notes = new GenericArray<NotesProvider> ();
+
+        /* Adds n if its notes are for this system. */
+        public void register_notes (NotesProvider n) {
+            foreach (var x in notes) {
+                if (x.id != n.id) continue;
+                warning ("two notes with the id %s, the second is ignored", n.id);
+                return;
+            }
+            if (n.is_available ()) notes.add (n);
+        }
+
+        public NotesProvider[] notes_providers () {
+            NotesProvider[] r = {};
+            foreach (var n in notes) r += n;
+            return r;
         }
 
         /* The distribution's own package manager, null if none is registered. */
@@ -65,7 +72,7 @@ namespace SolusSM {
             foreach (var b in backends)
                 if (b is FileProvider && ((FileProvider) b).can_open (file, type))
                     return yield ((FileProvider) b).open_file (file, c);
-            throw new BackendError.UNSUPPORTED (_("Software can't install %s files"), type != "" ? ContentType.get_description (type) : file.get_basename ());
+            throw new BackendError.UNSUPPORTED (_("%s files can't be installed"), type != "" ? ContentType.get_description (type) : file.get_basename ());
         }
 
         /* Backends that open package files (.eopkg, .flatpak, ...). */
@@ -131,12 +138,12 @@ namespace SolusSM {
 
         /*
          * Loads all backends in parallel. Each one reports backend_loaded as it
-         * finishes. SOLUS_SM_TIMING=1 prints how long each took.
+         * finishes. SOL_SM_TIMING=1 prints how long each took.
          */
         public async void load_all (Cancellable? c = null) {
             int left = (int) backends.length;
             if (left == 0) return;
-            bool timing = Environment.get_variable ("SOLUS_SM_TIMING") != null;
+            bool timing = Environment.get_variable ("SOL_SM_TIMING") != null;
             var t0 = get_monotonic_time ();
             foreach (var b in backends) {
                 b.load.begin (c, (obj, res) => {
@@ -204,11 +211,6 @@ namespace SolusSM {
         public Backend? first_busy () {
             foreach (var b in backends) if (b.is_busy ()) return b;
             return null;
-        }
-
-        public bool any_busy () {
-            foreach (var b in backends) if (b.is_busy ()) return true;
-            return false;
         }
 
         /* Updates page groups of all backends. */
@@ -312,21 +314,6 @@ namespace SolusSM {
             return ts;
         }
 
-        /* Sources of all backends. */
-        public async GenericArray<PackageSource> list_sources (Cancellable? c = null) {
-            var all = new GenericArray<PackageSource> ();
-            foreach (var b in backends) {
-                if (!(b is SourceProvider)) continue;
-                try {
-                    var r = yield ((SourceProvider) b).list_sources (c);
-                    foreach (var s in r) all.add (s);
-                } catch (Error e) {
-                    warning ("%s: list_sources failed: %s", b.id, e.message);
-                }
-            }
-            return all;
-        }
-
         /* Which backend provided each task, for showing it next to the task. */
         private HashTable<MaintenanceTask, Backend> task_provider = new HashTable<MaintenanceTask, Backend> (direct_hash, direct_equal);
 
@@ -349,11 +336,5 @@ namespace SolusSM {
         public Backend? provider_of (MaintenanceTask t) {
             return task_provider[t];
         }
-    }
-
-    /* Holds an owned delegate in a GenericArray. */
-    internal class BackendHookBox {
-        public BackendRegistry.BackendHook hook;
-        public BackendHookBox (owned BackendRegistry.BackendHook hook) { this.hook = (owned) hook; }
     }
 }

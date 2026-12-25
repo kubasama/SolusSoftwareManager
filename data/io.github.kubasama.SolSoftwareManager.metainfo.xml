@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.kubasama.SolSoftwareManager</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-or-later</project_license>
+  <name>Software Manager</name>
+  <summary>Install, update and remove software</summary>
+  <developer id="io.github.kubasama">
+    <name>kubasama</name>
+  </developer>
+  <description>
+    <p>Updates from the distribution's packages, Flatpak remotes and the Snap Store in one list, browsing with app
+       pages and screenshots, news about updates, firmware, update history with roll back, and cleanup. Made for
+       Solus first; other distributions can add their own package manager.</p>
+  </description>
+  <!-- The app id up to 0.2.0. -->
+  <replaces>
+    <id>org.solus_sm.SoftwareManager</id>
+  </replaces>
+  <launchable type="desktop-id">io.github.kubasama.SolSoftwareManager.desktop</launchable>
+  <url type="homepage">https://github.com/kubasama/SolSoftwareManager</url>
+  <url type="bugtracker">https://github.com/kubasama/SolSoftwareManager/issues</url>
+  <url type="vcs-browser">https://github.com/kubasama/SolSoftwareManager</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Updates from every source, with the weekly Solus sync notes</caption>
+      <image>https://raw.githubusercontent.com/kubasama/SolSoftwareManager/main/screenshots/updates.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Browsing the Solus repository, Flathub and the Snap Store</caption>
+      <image>https://raw.githubusercontent.com/kubasama/SolSoftwareManager/main/screenshots/browse.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Installed software from every source</caption>
+      <image>https://raw.githubusercontent.com/kubasama/SolSoftwareManager/main/screenshots/installed.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Installing updates step by step</caption>
+      <image>https://raw.githubusercontent.com/kubasama/SolSoftwareManager/main/screenshots/progress.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.3.0" date="2026-12-25">
+      <description>
+        <p>The project is now called Sol Software Manager. The command and package are sol-sm (previously solus-sm). Installing it removes the solus-sm package, and settings, cached data and file associations move over on the first start. If the app was pinned to a panel, it has to be pinned again.</p>
+        <p>The switches under Preferences → Opening files no longer crash the app.</p>
+        <p>Nothing runs that was not shown in the confirmation, and steps that did not run are no longer ticked.</p>
+        <p>The weekly sync notes no longer overlap the list of updates when they arrive after it.</p>
+        <p>Preferences and the details page no longer wait for slow or sleeping disks.</p>
+        <p>The app is called Software Manager in the menu, so it is not mixed up with GNOME Software.</p>
+        <p>More icons: snaps in Browse and Installed, packages built locally, and installed apps missing from the Solus catalog. The last two can also be opened from their page.</p>
+        <p>The version column always has the same width, so badges stay in place. Longer versions are cut and shown in full on hover.</p>
+        <p>Scrolling with the mouse wheel or the scrollbar glides instead of jumping, and long lists keep up with a fast drag.</p>
+        <p>Sources opens at once, also while the app is still starting: each section shows up as soon as it is read.</p>
+        <p>More careful with eopkg: before anything changes, eopkg is asked what it would do. If that is more than was confirmed, nothing runs and the full list is shown first. Base system packages are never removed, except by a rollback to before they were installed. A rollback that could only be done halfway is stopped, and a major eopkg version the app does not know yet is left alone. The confirmation also shows retired and renamed packages.</p>
+        <p>Checking installed packages repairs only the damaged ones and never updates others along with them. What package files and Third Party builds need from the repository is shown before anything runs.</p>
+        <p>Moving a repository or changing its address keeps the order right, works without a network for moving, and changes nothing if the new address cannot be read.</p>
+        <p>Packages on eopkg's blacklist are no longer offered as updates.</p>
+        <p>Flatpak apps that moved to another id are moved with their data. Apps their remote no longer updates are marked as obsolete, and installing from a file names the remotes it adds.</p>
+        <p>While another package manager is running, no password is asked for and the wait can be canceled. Snap changes go on when the Snap service restarts.</p>
+        <p>An orange bar warns when the installed eopkg is a version this app was not tested with.</p>
+        <p>For other distributions: a package manager is one folder and needs no change anywhere else, modules can add pages of their own to the sidebar, and news can be shown for the updates of one package manager only.</p>
+        <p>Snaps show the same steps as the other sources, Downloading and Installing, with the download visible from its start, and several snap updates run together. Flatpak updates of the system and of the user show one Downloading and one Installing step, not two of each. A Snap service that does not answer no longer holds up the other sources.</p>
+        <p>Interruptions no longer break an update: it finishes even if the app goes away, the window stays open and the computer awake meanwhile, and nothing starts without enough disk space. If a change was cut off anyway, for example by a power cut, a bar says so and how to repair it.</p>
+        <p>Safer installs from outside the repository: an opened package file is installed only if it has not changed since, and Third Party recipes only if they are part of the official project.</p>
+        <p>After an update of the app itself, a bar offers to start the new version. An opened package file of an installed package shows what it changes and offers to update, reinstall or downgrade.</p>
+        <p>Background checks start with the app if they are not running yet, not only at the next login, and a check without a network is made up for as soon as there is one.</p>
+        <p>Repositories on this computer can be added again, also as a plain path.</p>
+        <p>Downloaded icons and screenshots have a size limit. Past it, those not used for the longest time are deleted.</p>
+      </description>
+    </release>
+    <release version="0.2.0" date="2026-12-21">
+      <description>
+        <p>Backends register themselves and are found by the build on their own. Everything specific to Solus now comes from its backends: the texts, the rows in Preferences → Sources with their warnings and links, the source filters and badges, and the About page. Other distributions can add their own package manager as a folder in backends/, starting from the Example OS backends. Nothing changes in how the app looks or works on Solus.</p>
+        <p>Installed snaps show when they were installed.</p>
+        <p>Update notifications: a rebuilt Flatpak or Snap with the same version number is announced as a new update, installing only some of the updates no longer announces the rest again, and each notification pops up instead of replacing an older one.</p>
+      </description>
+    </release>
+    <release version="0.1.4" date="2026-12-19">
+      <description>
+        <p>Snap installs and updates show one step instead of a new Downloading and Installing step for every task snapd runs, and each task is logged once.</p>
+      </description>
+    </release>
+    <release version="0.1.3" date="2026-12-17">
+      <description>
+        <p>Third Party updates, package files and source changes no longer fail at the end with "Connection reset by peer" (eopkg 6 installs with worker processes).</p>
+        <p>Third Party builds show the vendor download's progress on the Building step instead of filling the details with percentages.</p>
+      </description>
+    </release>
+    <release version="0.1.2" date="2026-12-17">
+      <description>
+        <p>Third Party updates are found again: the recipe list now updates past its first download.</p>
+        <p>Background checks refresh each source they can, so Flatpak updates are noticed even when the Solus repository can't be refreshed at that moment.</p>
+      </description>
+    </release>
+    <release version="0.1.1" date="2026-12-16">
+      <description>
+        <p>Weekly sync notes: quotes and other symbols from the Solus blog show correctly, and links no longer end with a gap.</p>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-12-12"/>
+  </releases>
+</component>

@@ -2,7 +2,7 @@
  * Text for the UI: sizes, versions, phases, times and origins. No GTK, so
  * it can be tested.
  */
-namespace SolusSM.App.Format {
+namespace SolSM.App.Format {
 
     /* 1000-based, like eopkg. */
     public string size (int64 b) {
@@ -22,6 +22,16 @@ namespace SolusSM.App.Format {
         if (a == b && p.installed_release != p.available_release)
             return "%s-%d → %s-%d".printf (a, p.installed_release, b, p.available_release);
         return "%s → %s".printf (a, b);
+    }
+
+    /* The button that installs p. An opened file can be another build of an installed package. */
+    public string install_label (Package p) {
+        switch (p.file_build) {
+        case FileBuild.NEWER: return _("Update");
+        case FileBuild.SAME:  return _("Reinstall");
+        case FileBuild.OLDER: return _("Downgrade");
+        default:              return _("Install");
+        }
     }
 
     public string phase_label (Phase p) {
@@ -115,8 +125,8 @@ namespace SolusSM.App.Format {
     }
 
     /* The label of a fact on the details page. */
-    public string fact_label (FactKind k) {
-        switch (k) {
+    public string fact_label (Fact f) {
+        switch (f.kind) {
         case FactKind.PACKAGE:            return _("Package");
         case FactKind.RELEASED:           return _("Released");
         case FactKind.COMPONENT:          return _("Component");
@@ -125,7 +135,7 @@ namespace SolusSM.App.Format {
         case FactKind.MISSING:            return _("Missing");
         case FactKind.RECIPE:             return _("Recipe");
         case FactKind.BUILT_LOCALLY:      return _("Installed by");
-        case FactKind.REF:                return _("Flatpak ref");
+        case FactKind.OWN:                return f.label;
         case FactKind.INSTALLATION:       return _("Installation");
         case FactKind.REMOTE:             return _("Remote");
         case FactKind.CONFINEMENT:        return _("Confinement");
@@ -167,11 +177,14 @@ namespace SolusSM.App.Format {
         case WarningKind.KEEP_POWERED:           return _("%s: keep the computer plugged in during the update.").printf (w.arg (0));
         case WarningKind.UNUSABLE_DURING_UPDATE: return _("%s can't be used while it updates.").printf (w.arg (0));
         case WarningKind.FROM_FILE:
-            return _("%s is installed from the file %s, not from a source.").printf (w.arg (0), w.arg (1));
+            return _("%s is installed from the file %s.").printf (w.arg (0), w.arg (1));
         case WarningKind.THIRD_PARTY_SOURCE:
             return _("%s comes from %s, which is not part of the distribution.").printf (w.arg (0), w.arg (1));
         case WarningKind.RESTRICTED_SOURCE:
             return _("%s is from %s, which may have licensing restrictions or limited support.").printf (w.arg (0), w.arg (1));
+        case WarningKind.ALSO_NEEDED:
+            return _("The package manager needs more than was shown before: %s. Nothing was changed yet.").printf (string.joinv (", ", w.args));
+        case WarningKind.OWN_TEXT:               return w.arg (0);
         default:                                 return string.joinv (" ", w.args);
         }
     }

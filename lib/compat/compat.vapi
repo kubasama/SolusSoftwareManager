@@ -4,7 +4,7 @@
  * valac's gio vapi still passes gchar**, which GCC 15 warns about.
  */
 [CCode (cheader_filename = "gio/gio.h")]
-namespace SolusSM.Compat {
+namespace SolSM.Compat {
     [CCode (cname = "g_subprocess_newv")]
     public GLib.Subprocess subprocess_newv (
         [CCode (array_length = false, array_null_terminated = true, type = "const gchar * const *")] string[] argv,

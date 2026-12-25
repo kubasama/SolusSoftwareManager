@@ -1,17 +1,17 @@
 /*
  * Remembers that a restart is needed. After such updates the boot id is
- * written to ~/.cache/solus-sm/restart-needed. A different boot id later
+ * written to ~/.cache/sol-sm/restart-needed. A different boot id later
  * means the computer was restarted. Shared by the app and the notifier.
  */
-namespace SolusSM.App.RestartMarker {
+namespace SolSM.App.RestartMarker {
 
     private string path () {
-        return Path.build_filename (Environment.get_user_cache_dir (), "solus-sm", "restart-needed");
+        return Path.build_filename (Environment.get_user_cache_dir (), "sol-sm", "restart-needed");
     }
 
     /* Set by tests. */
     private string boot_id () {
-        var f = Environment.get_variable ("SOLUS_SM_BOOT_ID_FILE") ?? "/proc/sys/kernel/random/boot_id";
+        var f = Environment.get_variable ("SOL_SM_BOOT_ID_FILE") ?? "/proc/sys/kernel/random/boot_id";
         try {
             string s;
             FileUtils.get_contents (f, out s);

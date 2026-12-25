@@ -1,4 +1,4 @@
-namespace SolusSM.App.Util {
+namespace SolSM.App.Util {
 
     /* The installed app's menu entry, if it has one, so it can be opened. */
     public GLib.DesktopAppInfo? launcher (Package p) {
@@ -21,24 +21,52 @@ namespace SolusSM.App.Util {
     public const string APP_ICON = "system-software-install";
 
     public string app_icon_name () {
-        return Gtk.IconTheme.get_default ().has_icon (APP_ICON) ? APP_ICON : "org.solus_sm.SoftwareManager";
+        return Gtk.IconTheme.get_default ().has_icon (APP_ICON) ? APP_ICON : "io.github.kubasama.SolSoftwareManager";
     }
+
+    private const string GENERIC_ICON = "package-x-generic";
+
+    /* What icon_for found, by package: asking the theme for icons it lacks is slow. */
+    private HashTable<string, string>? icon_names = null;
 
     /* The theme's icon named like the package, or a generic one. */
     public string icon_for (Package p) {
         var theme = Gtk.IconTheme.get_default ();
-        string[] candidates = { p.icon_name ?? "", p.appstream_id ?? "", p.name, p.name.replace ("-stable", "") };
-        foreach (var c in candidates) {
-            if (c != "" && theme.has_icon (c)) return c;
+        if (icon_names == null) {
+            icon_names = new HashTable<string, string> (str_hash, str_equal);
+            theme.changed.connect (() => icon_names.remove_all ());
         }
-        return "package-x-generic";
+        var key = "%s\n%s\n%s".printf (p.icon_name ?? "", p.appstream_id ?? "", p.name);
+        var known = icon_names.lookup (key);
+        if (known != null) return known;
+        string found = GENERIC_ICON;
+        foreach (var c in new string[] { p.icon_name ?? "", p.appstream_id ?? "", p.name, p.name.replace ("-stable", "") }) {
+            if (c != "" && theme.has_icon (c)) { found = c; break; }
+        }
+        icon_names.insert (key, found);
+        return found;
     }
 
-    /* Decoded icon files by "size:path". Emptied when it gets this big. */
-    private HashTable<string, Gdk.Pixbuf>? icon_cache = null;
+    /* Decoded icons by "size:scale:where from". Emptied when it gets this big. */
+    private HashTable<string, Cairo.Surface>? icon_cache = null;
     private const uint ICON_CACHE_MAX = 1000;
 
-    /* A themed icon at first. The AppStream icon file replaces it once read, so rows never wait on disk. */
+    /* An icon that is shown, but not read yet. */
+    private class WantedIcon {
+        public Gtk.Image img;
+        public string key;
+        public string? path;
+        public string? url;
+        public string name;     // the theme's, if there is neither
+        public int size;
+        public int scale;
+    }
+
+    /* Rows a fast scroll only passes don't get their icon read: it has to be wanted this long, in ms. */
+    private const uint ICON_DELAY = 50;
+    private GenericArray<WantedIcon>? wanted_icons = null;
+
+    /* A new image with a package's icon. */
     public Gtk.Image package_icon (Package p, int size) {
         var img = new Gtk.Image ();
         set_package_icon (img, p, size);
@@ -48,33 +76,80 @@ namespace SolusSM.App.Util {
     /* Icon size of the app lists in Browse and Installed. */
     public const int LIST_ICON_SIZE = 40;
 
-    /* Shows a package's icon in an image, also one reused for another package. */
+    /*
+     * Shows a package's icon in an image, also one reused for another package:
+     * its AppStream file, a store's, or the theme's. One that isn't in the
+     * cache is read off the main loop and the image shows a generic one until
+     * then, so rows never wait for a disk or for an SVG to be drawn.
+     */
     public void set_package_icon (Gtk.Image img, Package p, int size) {
+        var name = icon_for (p);
         var path = p.icon_path;
-        var key = path != null ? "%d:%s".printf (size, path) : "";
+        // A store's icon only if nothing here has one, as it has to be downloaded.
+        var url = path == null && p.icon_url != null && name == GENERIC_ICON ? p.icon_url : null;
+        var from = path ?? url ?? name;
+        int scale = img.get_scale_factor ();
+        var key = "%d:%d:%s".printf (size, scale, from);
+        bool reused = img.get_data<string> ("icon-key") != null;
+        if (img.get_data<string> ("icon-key") == key) return;
         img.set_data<string> ("icon-key", key);
-        var hit = key != "" && icon_cache != null ? icon_cache.lookup (key) : null;
-        if (hit != null) {
-            img.pixbuf = hit;
+
+        // GTK colors symbolic icons itself, and already shares the generic one.
+        if (path == null && url == null && (name == GENERIC_ICON || name.has_suffix ("-symbolic"))) {
+            show_named_icon (img, name, size);
             return;
         }
-        img.set_from_icon_name (icon_for (p), Gtk.IconSize.DND);
-        img.pixel_size = size;
-        if (path == null) return;
-        if (icon_cache == null) icon_cache = new HashTable<string, Gdk.Pixbuf> (str_hash, str_equal);
-        load_icon.begin (img, path, size, key);
+        if (icon_cache == null) {
+            icon_cache = new HashTable<string, Cairo.Surface> (str_hash, str_equal);
+            wanted_icons = new GenericArray<WantedIcon> ();
+            Gtk.IconTheme.get_default ().changed.connect (() => icon_cache.remove_all ());
+        }
+        var hit = icon_cache.lookup (key);
+        if (hit != null) {
+            img.surface = hit;
+            return;
+        }
+        show_named_icon (img, GENERIC_ICON, size);
+        if (wanted_icons.length == 0)
+            Timeout.add (reused ? ICON_DELAY : 1, () => { read_icons (); return Source.REMOVE; });
+        var w = new WantedIcon ();
+        w.img = img; w.key = key; w.path = path; w.url = url; w.name = name; w.size = size; w.scale = scale;
+        wanted_icons.add (w);
     }
 
-    /* Reads and scales the file off the main loop. A missing file keeps the themed icon. */
-    private async void load_icon (Gtk.Image img, string path, int size, string key) {
+    private void show_named_icon (Gtk.Image img, string name, int size) {
+        if (img.storage_type == Gtk.ImageType.ICON_NAME && img.icon_name == name && img.pixel_size == size) return;
+        img.set_from_icon_name (name, Gtk.IconSize.DND);
+        img.pixel_size = size;
+    }
+
+    private void read_icons () {
+        var list = wanted_icons;
+        wanted_icons = new GenericArray<WantedIcon> ();
+        foreach (var w in list)
+            if (w.img.get_data<string> ("icon-key") == w.key) read_icon.begin (w);   // not scrolled away meanwhile
+    }
+
+    /* A missing or broken file keeps the generic icon. */
+    private async void read_icon (WantedIcon w) {
+        int size = w.size * w.scale;
+        Gdk.Pixbuf pb;
         try {
-            var stream = yield File.new_for_path (path).read_async (Priority.LOW);
-            var pb = yield new Gdk.Pixbuf.from_stream_at_scale_async (stream, size, size, true);
-            if (icon_cache.size () >= ICON_CACHE_MAX) icon_cache.remove_all ();
-            icon_cache.insert (key, pb);
-            // The image may show another package by now.
-            if (img.get_data<string> ("icon-key") == key) img.pixbuf = pb;
-        } catch (Error e) { }
+            if (w.path != null || w.url != null) {
+                var file = w.path ?? yield Images.fetch (w.url, Images.icons ());
+                pb = yield Async.run<Gdk.Pixbuf> (() => new Gdk.Pixbuf.from_file_at_scale (file, size, size, true));
+            } else {
+                var info = Gtk.IconTheme.get_default ().lookup_icon_for_scale (w.name, w.size, w.scale, Gtk.IconLookupFlags.FORCE_SIZE);
+                if (info == null) return;
+                pb = yield info.load_icon_async (null);
+            }
+        } catch (Error e) {
+            return;
+        }
+        if (icon_cache.size () >= ICON_CACHE_MAX) icon_cache.remove_all ();
+        var surface = Gdk.cairo_surface_create_from_pixbuf (pb, w.scale, null);
+        icon_cache.insert (w.key, surface);
+        if (w.img.get_data<string> ("icon-key") == w.key) w.img.surface = surface;
     }
 
     /* What the origin badge says when hovered: the backend's detail, or that it is installed from here. */
@@ -100,11 +175,16 @@ namespace SolusSM.App.Util {
         settings.source_order_changed.connect (() => filter.arrange (SourceKinds.in_order (settings.source_order ())));
     }
 
-    /* Placeholder of the Browse search box. */
-    public string search_hint (BackendRegistry registry) {
-        var b = registry.system_backend ();
-        var hint = b != null ? b.search_hint () : "";
-        return hint != "" ? hint : _("Search software");
+    /* Placeholder of the Browse search box: "Search Solus and Flatpak", the enabled sources by name. */
+    public string search_hint (Settings settings) {
+        string[] names = {};
+        foreach (var o in SourceKinds.all ())
+            if (o.in_browse && o.switch_kind != SourceSwitch.CATALOG && settings.backend_enabled (o.backend_id)) names += o.title;
+        if (names.length == 0) return _("Search software");
+        if (names.length == 1) return _("Search %s").printf (names[0]);
+        // Several as "Solus, Flatpak and Snap".
+        var first = string.joinv (", ", names[0:names.length - 1]);
+        return _("Search %s and %s").printf (first, names[names.length - 1]);
     }
 
     /* Free bytes on the filesystem of path, -1 if unknown. */
@@ -211,9 +291,22 @@ namespace SolusSM.App.Util {
 
     /* A question over `parent` with Cancel and `answer`; true if answered. */
     public async bool ask (Gtk.Window parent, Gtk.MessageType type, string title, string body,
-                           string answer, bool destructive) {
+                           string answer, bool destructive, string list = "") {
         var dlg = new Gtk.MessageDialog (parent, Gtk.DialogFlags.MODAL, type, Gtk.ButtonsType.NONE, "%s", title);
         dlg.secondary_text = body;
+        if (list != "") {
+            var l = new Gtk.Label (list);
+            l.xalign = 0;
+            l.yalign = 0;
+            l.wrap = true;
+            var sw = new Gtk.ScrolledWindow (null, null);
+            sw.hscrollbar_policy = Gtk.PolicyType.NEVER;
+            sw.propagate_natural_height = true;
+            sw.max_content_height = 280;
+            sw.add (l);
+            sw.show_all ();
+            ((Gtk.Box) dlg.message_area).add (sw);
+        }
         dlg.add_button (_("Cancel"), Gtk.ResponseType.CANCEL);
         dlg.add_button (answer, Gtk.ResponseType.ACCEPT).get_style_context ()
            .add_class (destructive ? "destructive-action" : "suggested-action");
@@ -233,6 +326,7 @@ namespace SolusSM.App.Util {
     /* Scrolls `child` vertically only, filling the height. */
     public Gtk.ScrolledWindow vscroll (Gtk.Widget child) {
         var sw = new Gtk.ScrolledWindow (null, null);
+        Glide.add_to (sw);
         sw.hscrollbar_policy = Gtk.PolicyType.NEVER;
         sw.vexpand = true;
         sw.add (child);

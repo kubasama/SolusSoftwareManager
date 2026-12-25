@@ -1,5 +1,5 @@
 /* Lenient reads from JSON replies (snapd, fwupdmgr, the eopkg helper). */
-namespace SolusSM.JsonUtil {
+namespace SolSM.JsonUtil {
 
     /* A string member, or a number as text. `fallback` if missing, null or another type. */
     public string str (Json.Object? o, string member, string fallback = "") {

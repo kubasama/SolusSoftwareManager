@@ -1,6 +1,6 @@
 /* AppStream parsing skips translations wherever xml:lang is set. */
-using SolusSM;
-using SolusSM.Test;
+using SolSM;
+using SolSM.Test;
 
 const string XML = """<?xml version="1.0" encoding="UTF-8"?>
 <components version="0.14" origin="test">

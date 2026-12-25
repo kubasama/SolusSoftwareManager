@@ -4,6 +4,7 @@
  *   <root>/var/lib/eopkg/index/<Repo>/eopkg-index.xml
  *   <root>/var/lib/eopkg/package/<name>-<ver>-<rel>/metadata.xml
  *   <root>/var/lib/eopkg/info/autoinstalled
+ *   <root>/etc/eopkg/blacklist                  packages eopkg never updates
  *   <root>/var/lib/eopkg/history/NNN_<type>.xml
  *   <root>/usr/share/swcatalog/xml              Solus's AppStream catalog
  *
@@ -13,7 +14,7 @@
  * when they change, so the reload after an install doesn't parse the whole
  * repo index again.
  */
-namespace SolusSM.Eopkg {
+namespace SolSM.Eopkg {
 
     /* eopkg refuses to remove packages of this component. */
     public const string SYSTEM_BASE = "system.base";
@@ -59,9 +60,14 @@ namespace SolusSM.Eopkg {
         public ExternalInfo? ext = null;
         public OriginProvider? provider = null;
         public bool obsolete = false;
+        /* On eopkg's blacklist, so eopkg skips its updates. */
+        public bool held = false;
         public string[] missing_deps = {};
         public int64 installed_at = 0;
         public int64 updated_at = 0;
+        /* The menu entry of an app no AppStream catalog has. */
+        public string? desktop_id = null;
+        public string? desktop_icon = null;
         /* Date of the installed build's newest release entry. */
         public DateTime? last_release = null;
 
@@ -72,7 +78,6 @@ namespace SolusSM.Eopkg {
     /* eopkg's state at one moment. Never changed after it's made. */
     public class IndexSnapshot {
         public HashTable<string, Entry> entries = new HashTable<string, Entry> (str_hash, str_equal);
-        public GenericArray<PackageSource> repos = new GenericArray<PackageSource> ();
         /* Installed package -> installed packages that depend on it. */
         public HashTable<string, GenericArray<string>> rdeps = new HashTable<string, GenericArray<string>> (str_hash, str_equal);
         /* Solus's AppStream catalog by package name. */
@@ -123,7 +128,7 @@ namespace SolusSM.Eopkg {
         private HashTable<string, AppInfo> appstream_cache = new HashTable<string, AppInfo> (str_hash, str_equal);
         private string history_key_read = "";
         private GenericArray<HistoryEntry> history_cache = new GenericArray<HistoryEntry> ();
-        public bool timing = Environment.get_variable ("SOLUS_SM_TIMING") != null;
+        public bool timing = Environment.get_variable ("SOL_SM_TIMING") != null;
 
         public IndexLoader (string root) {
             this.root = root;
@@ -136,11 +141,11 @@ namespace SolusSM.Eopkg {
         public IndexSnapshot load (OriginProvider[] providers) throws Error {
             int64 t = get_monotonic_time ();
             var s = new IndexSnapshot ();
-            s.repos = read_repos ();
+            var repos = read_repos ();
             var obsolete = new GenericSet<string> (str_hash, str_equal);
 
             // 1. Repos in priority order. The first one with a package wins.
-            foreach (var repo in s.repos) {
+            foreach (var repo in repos) {
                 if (!repo.enabled) continue;
                 var parsed = repo_index (repo.name);
                 if (parsed == null) continue;
@@ -200,9 +205,73 @@ namespace SolusSM.Eopkg {
             tick (ref t, "origin providers");
 
             classify (s, providers, obsolete);
+            hold (s, blacklist ());
             tick (ref t, "classify");
+
+            // Apps the catalog doesn't have.
+            var by_name = menu_entries_by_name ();
+            foreach (var e in s.entries.get_values ()) {
+                if (e.installed == null || s.appinfo.contains (e.installed.name)) continue;
+                var id = by_name.lookup (e.installed.name.down ());
+                if (e.origin != Origin.REPO) read_menu_entry (e, pkgdir);
+                else if (id != null) use_menu_entry (e, id, true);
+            }
+            tick (ref t, "menu entries");
             return s;
         }
+
+        /* The first visible menu entry among an installed package's files, for its icon and Open button. */
+        private void read_menu_entry (Entry e, string pkgdir) {
+            var r = e.installed;
+            var files = Path.build_filename (pkgdir, "%s-%s-%d".printf (r.name, r.version, r.release), "files.xml");
+            try {
+                string xml;
+                FileUtils.get_contents (files, out xml);
+                MatchInfo m;
+                for (menu_entry_re.match (xml, 0, out m); m.matches (); m.next ()) {
+                    if (use_menu_entry (e, m.fetch (1), false)) return;
+                }
+            } catch (Error err) { debug ("%s: %s", files, err.message); }
+        }
+
+        /* Icon and Open button from a menu entry. A hidden one can't be opened; its icon counts if hidden_too. */
+        private bool use_menu_entry (Entry e, string id, bool hidden_too) {
+            var kf = new KeyFile ();
+            try {
+                kf.load_from_file (p ("usr/share/applications/" + id), KeyFileFlags.NONE);
+                bool hidden = kf.has_key ("Desktop Entry", "NoDisplay") && kf.get_boolean ("Desktop Entry", "NoDisplay");
+                if (hidden && !hidden_too) return false;
+                e.desktop_icon = kf.get_string ("Desktop Entry", "Icon");
+                if (!hidden) e.desktop_id = id;
+                return true;
+            } catch (Error err) {
+                debug ("%s: %s", id, err.message);
+                return false;
+            }
+        }
+
+        /*
+         * Menu entries by the name they share with a package: "caja.desktop" and
+         * "org.example.Caja.desktop" as "caja". Reading the file list of every
+         * installed package instead would take far too long.
+         */
+        private HashTable<string, string> menu_entries_by_name () {
+            var map = new HashTable<string, string> (str_hash, str_equal);
+            try {
+                var dir = Dir.open (p ("usr/share/applications"));
+                string? f;
+                while ((f = dir.read_name ()) != null) {
+                    if (!f.has_suffix (".desktop")) continue;
+                    var name = f.substring (0, f.length - 8).down ();
+                    map.insert (name, f);
+                    var last = name.substring (name.last_index_of (".") + 1);
+                    if (!map.contains (last)) map.insert (last, f);
+                }
+            } catch (Error err) { debug ("menu entries: %s", err.message); }
+            return map;
+        }
+
+        private static Regex menu_entry_re = /usr\/share\/applications\/([^<\/]+\.desktop)/;
 
         /* Origins, reverse dependencies, obsolete packages, missing dependencies, release dates. */
         private static void classify (IndexSnapshot s, OriginProvider[] providers, GenericSet<string> obsolete) {
@@ -244,7 +313,42 @@ namespace SolusSM.Eopkg {
             }
         }
 
-        private GenericArray<PackageSource> read_repos () throws Error {
+        /* The patterns in eopkg's blacklist, one per line. */
+        private string[] blacklist () {
+            string[] r = {};
+            try {
+                string text;
+                FileUtils.get_contents (p ("etc/eopkg/blacklist"), out text);
+                foreach (var line in text.split ("\n"))
+                    if (!line.has_prefix ("#") && line.strip () != "") r += line.strip ();
+            } catch (Error e) { /* optional */ }
+            return r;
+        }
+
+        /*
+         * Marks what eopkg leaves out of updates (pisi.blacklist): a pattern is for package
+         * names, or for components and everything below them if no package to update has such a name.
+         */
+        private static void hold (IndexSnapshot s, string[] patterns) {
+            if (patterns.length == 0) return;
+            var newer = new GenericArray<Entry> ();
+            foreach (var e in s.entries.get_values ())
+                if (e.installed != null && e.available != null && e.available.release > e.installed.release) newer.add (e);
+            foreach (var pattern in patterns) {
+                bool found = false;
+                foreach (var e in newer)
+                    if (Posix.fnmatch (pattern, e.installed.name) == 0) e.held = found = true;
+                if (found) continue;
+                foreach (var e in newer) {
+                    // "network.web.browser", then "network.web" and "network".
+                    for (var c = e.available.part_of; c != ""; c = c.contains (".") ? c.substring (0, c.last_index_of (".")) : "")
+                        if (Posix.fnmatch (pattern, c) == 0) e.held = true;
+                }
+            }
+        }
+
+        /* The repo list on its own. Touches no cached state, so it can run next to load (). */
+        public GenericArray<PackageSource> read_repos () throws Error {
             string xml;
             FileUtils.get_contents (p ("var/lib/eopkg/info/repos"), out xml);
             return new ReposFileParser ().parse (xml);

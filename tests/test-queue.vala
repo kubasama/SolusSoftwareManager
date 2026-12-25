@@ -1,21 +1,21 @@
 /* The transaction queue retries while the backend is locked. */
 int main () {
     var loop = new MainLoop ();
-    var reg = new SolusSM.BackendRegistry ();
-    var mock = SolusSM.Mock.three_updates ();
+    var reg = new SolSM.BackendRegistry ();
+    var mock = SolSM.Mock.three_updates ();
     mock.locked_attempts = 2;
     reg.queue.lock_retry_seconds = 1;
     reg.register (mock);
 
     reg.queue.idle.connect (() => loop.quit ());
 
-    var go = new SolusSM.Transaction[0];
+    var go = new SolSM.Transaction[0];
     reg.load_all.begin (null, () => {
         reg.list_updates.begin (null, (o, res) => {
             var ups = reg.list_updates.end (res);
             print ("updates: %u\n", ups.length);
-            SolusSM.PackageAction[] acts = {};
-            foreach (var p in ups) acts += new SolusSM.PackageAction (SolusSM.ActionKind.UPGRADE, p.pkg_ref);
+            SolSM.PackageAction[] acts = {};
+            foreach (var p in ups) acts += new SolSM.PackageAction (SolSM.ActionKind.UPGRADE, p.pkg_ref);
             reg.plan.begin (acts, null, (o2, res2) => {
                 try {
                     var plans = reg.plan.end (res2);
@@ -29,7 +29,7 @@ int main () {
         });
     });
     loop.run ();
-    assert (go[0].phase == SolusSM.Phase.FINISHED);
+    assert (go[0].phase == SolSM.Phase.FINISHED);
     print ("OK\n");
     return 0;
 }

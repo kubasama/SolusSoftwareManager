@@ -1,0 +1,26 @@
+[Desktop Entry]
+Name=Software Manager
+Name[es]=Gestor de software
+Name[fr]=Gestionnaire de logiciels
+Name[de]=Softwareverwaltung
+Name[it]=Gestore software
+Name[pl]=Menedżer oprogramowania
+Comment=Install, update and remove software
+Comment[es]=Instala, actualiza y elimina software
+Comment[fr]=Installez, mettez à jour et supprimez des logiciels
+Comment[de]=Software installieren, aktualisieren und entfernen
+Comment[it]=Installa, aggiorna e rimuovi software
+Comment[pl]=Instaluj, aktualizuj i usuwaj oprogramowanie
+Exec=sol-sm %U
+Icon=system-software-install
+Terminal=false
+Type=Application
+Categories=GTK;System;PackageManager;
+Keywords=update;upgrade;install;remove;package;@KEYWORDS@repository;
+Keywords[es]=actualizar;instalar;eliminar;paquete;@KEYWORDS@repositorio;
+Keywords[fr]=mise à jour;installer;supprimer;paquet;@KEYWORDS@dépôt;
+Keywords[de]=aktualisieren;installieren;entfernen;Paket;@KEYWORDS@Repository;
+Keywords[it]=aggiornare;installare;rimuovere;pacchetto;@KEYWORDS@repository;
+Keywords[pl]=aktualizacja;instalacja;usuwanie;pakiet;@KEYWORDS@repozytorium;
+StartupNotify=true
+@MIME_TYPES@

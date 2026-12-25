@@ -1,4 +1,4 @@
-namespace SolusSM.App {
+namespace SolSM.App {
 
     /*
      * The kinds of source the backends offer (SourceOption), by key: what

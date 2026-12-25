@@ -1,5 +1,5 @@
 /* The Installed page: everything installed, from every source. */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public class InstalledPage : ListPage {
         private GenericArray<Package> all = new GenericArray<Package> ();

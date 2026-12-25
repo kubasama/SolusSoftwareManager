@@ -1,5 +1,5 @@
 /* Layout helpers GTK3 doesn't have. */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     /* Fills the width up to max_width and centers beyond that. 0 for no limit. */
     public class Clamp : Gtk.Bin {
@@ -44,6 +44,21 @@ namespace SolusSM.App {
             int w = limit (a.width);
             Gtk.Allocation ca = { a.x + (a.width - w) / 2, a.y, w, a.height };
             c.size_allocate (ca);
+        }
+    }
+
+    /*
+     * A vertical box for wrapped text that may be added later. GTK3 remembers
+     * that an empty box has a fixed size, also once there is text in it. The
+     * text then gets the height it has unwrapped and is drawn over what follows.
+     */
+    public class TextBox : Gtk.Box {
+        public TextBox (int spacing = 0) {
+            Object (orientation: Gtk.Orientation.VERTICAL, spacing: spacing);
+        }
+
+        public override Gtk.SizeRequestMode get_request_mode () {
+            return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH;
         }
     }
 
@@ -140,6 +155,110 @@ namespace SolusSM.App {
     }
 
     /*
+     * Makes the mouse wheel and the scrollbar glide. GTK3 jumps a whole step at
+     * once, and in a long list a pixel of the scrollbar is several rows. Here
+     * the view closes in on where it was sent, a bit each frame. Touchpads
+     * scroll smoothly by themselves and are left to GTK, as is everything when
+     * the desktop's animations are off.
+     */
+    public class Glide : Object {
+        /* Time to cover 63 % of what is left, in seconds. The scrollbar has to keep up with the pointer. */
+        const double WHEEL_TIME = 0.027;
+        const double SCROLLBAR_TIME = 0.008;
+
+        /* The view moved, just before the frame is laid out and drawn. */
+        public signal void moved ();
+
+        private double time = WHEEL_TIME;
+
+        private unowned Gtk.ScrolledWindow sw;
+        private double target = 0;
+        private double at = 0;         // where the view is, with fractions
+        private double shown = 0;      // the value set last
+        private int64 last_frame = 0;
+        private uint tick = 0;
+
+        private Glide (Gtk.ScrolledWindow sw) {
+            this.sw = sw;
+            sw.scroll_event.connect (on_scroll);
+            ((Gtk.Range) sw.get_vscrollbar ()).change_value.connect (on_scrollbar);
+            sw.unmap.connect (stop);
+        }
+
+        public static void add_to (Gtk.ScrolledWindow sw) {
+            sw.set_data<Glide> ("glide", new Glide (sw));   // lives as long as sw
+        }
+
+        private bool on_scroll (Gdk.EventScroll e) {
+            unowned Gdk.Event ev = (Gdk.Event) e;
+            var dev = ev.get_source_device ();
+            bool wheel = dev == null || dev.input_source == Gdk.InputSource.MOUSE;
+            if (!wheel || (e.state & (Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.CONTROL_MASK)) != 0
+                || !Gtk.Settings.get_default ().gtk_enable_animations) {
+                stop ();
+                return false;
+            }
+            double notches;
+            switch (e.direction) {
+            case Gdk.ScrollDirection.UP: notches = -1; break;
+            case Gdk.ScrollDirection.DOWN: notches = 1; break;
+            case Gdk.ScrollDirection.SMOOTH: notches = e.delta_y; break;
+            default: return false;
+            }
+            if (notches == 0) return false;
+
+            var adj = sw.vadjustment;
+            // The same distance per notch as GTK, on top of what is still to go.
+            double from = tick != 0 && adj.value == shown ? target : adj.value;
+            go (from + notches * Math.pow (adj.page_size, 2.0 / 3.0), WHEEL_TIME);
+            return true;
+        }
+
+        /* Dragging the scrollbar, or a click beside its handle that moves it there. */
+        private bool on_scrollbar (Gtk.ScrollType how, double value) {
+            if (how != Gtk.ScrollType.JUMP || !Gtk.Settings.get_default ().gtk_enable_animations) {
+                stop ();
+                return false;
+            }
+            go (value, SCROLLBAR_TIME);
+            return true;
+        }
+
+        private void go (double to, double time) {
+            var adj = sw.vadjustment;
+            this.time = time;
+            if (tick == 0 || adj.value != shown) at = shown = adj.value;
+            target = to.clamp (adj.lower, double.max (adj.lower, adj.upper - adj.page_size));
+            if (tick == 0 && target != at) {
+                last_frame = 0;
+                tick = sw.add_tick_callback (on_frame);
+            }
+        }
+
+        private bool on_frame (Gtk.Widget w, Gdk.FrameClock clock) {
+            var adj = sw.vadjustment;
+            if (adj.value != shown) { tick = 0; return Source.REMOVE; }   // moved by something else, e.g. the scrollbar
+            int64 now = clock.get_frame_time ();
+            // A late frame moves as far as the time that passed, within reason.
+            double dt = last_frame == 0 ? 1 / 60.0 : ((now - last_frame) / 1000000.0).clamp (0, 0.05);
+            last_frame = now;
+            target = target.clamp (adj.lower, double.max (adj.lower, adj.upper - adj.page_size));   // the list may have changed
+            at += (target - at) * (1 - Math.exp (-dt / time));
+            bool done = Math.fabs (target - at) < 0.5;
+            if (done) at = target;
+            adj.value = Math.round (at);
+            shown = adj.value;
+            moved ();
+            if (done) tick = 0;
+            return done ? Source.REMOVE : Source.CONTINUE;
+        }
+
+        private void stop () {
+            if (tick != 0) { sw.remove_tick_callback (tick); tick = 0; }
+        }
+    }
+
+    /*
      * The long lists (Installed, Browse, History).
      *
      * Only rows near the view exist, each at its own place in a container as
@@ -209,6 +328,10 @@ namespace SolusSM.App {
                         | Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK);
             sw.vadjustment.value_changed.connect (queue_update);
             sw.vadjustment.changed.connect (queue_update);
+            // A glide moves the view while a frame is being made. The rows have to be
+            // there in that same frame, or a fast drag of the scrollbar shows an empty list.
+            var glide = sw.get_data<Glide> ("glide");
+            if (glide != null) glide.moved.connect (update);
         }
 
         /* Reuse rows: `bind` fills a row in for another index. */
@@ -296,10 +419,35 @@ namespace SolusSM.App {
                 row.show_all ();
                 row.set_parent (this);
             }
+            place (row, i);
+            return row;
+        }
+
+        /* Notes that row shows index i. */
+        private void place (Gtk.ListBoxRow row, int i) {
             row.set_data<int> ("vl-index", i);
             var ctx = row.get_style_context ();
             if (i == n - 1) ctx.add_class ("sm-vlast"); else if (ctx.has_class ("sm-vlast")) ctx.remove_class ("sm-vlast");
-            return row;
+        }
+
+        /*
+         * After a jump (the scrollbar was dragged) few rows on screen are still
+         * needed. They all stay and are filled in for the new place, as making
+         * new ones takes longer than a frame.
+         */
+        private void refill (int new_first, int new_last) {
+            set_hovered (null);
+            pressed = null;
+            while (rows.length > new_last - new_first + 1) drop_last ();
+            first = new_first;
+            for (int k = 0; k < rows.length; k++) {
+                if (headings[k] != null) { headings[k].unparent (); headings[k].destroy (); }
+                headings[k] = make_heading (first + k);
+                rows[k].unset_state_flags (Gtk.StateFlags.ACTIVE);
+                binder (rows[k], first + k);
+                place (rows[k], first + k);
+            }
+            queue_allocate ();
         }
 
         private Gtk.Widget? make_heading (int i) {
@@ -397,11 +545,15 @@ namespace SolusSM.App {
             int last = first + (int) rows.length - 1;
             if (want_first == first && want_last == last) return;
 
-            if (want_first > last || want_last < first) {
-                // Jumped (the scrollbar was dragged): start over around the view.
-                clear ();
-                first = want_first;
-                last = want_first - 1;
+            // Rows on screen now that are still needed. With few, filling all in again is quicker than swapping.
+            int kept = int.min (last, want_last) - int.max (first, want_first) + 1;
+            if (kept <= 0 || (binder != null && kept < (int) rows.length / 2)) {
+                if (binder != null && rows.length > 0) {
+                    refill (want_first, want_last);
+                } else {
+                    clear ();
+                    first = want_first;
+                }
             } else {
                 while (first < want_first) drop_first ();
                 while (first + (int) rows.length - 1 > want_last) drop_last ();
@@ -662,15 +814,31 @@ namespace SolusSM.App {
             return wrap.get_data<Gtk.Box> ("inner");
         }
 
+        /* For the Updates page, where the column fits its longest "old → new". */
         public Gtk.Widget version_label (string text, string? second = null) {
-            var cell = version_cell ();
-            cell.set_text (text, second);
+            var cell = new Gtk.Box (Gtk.Orientation.VERTICAL, 2);
+            cell.valign = Gtk.Align.CENTER;
+            foreach (var line in new string?[] { text, second }) {
+                if (line == null) continue;
+                var l = Util.dim_label (line);
+                l.xalign = 1;
+                l.ellipsize = Pango.EllipsizeMode.END;
+                l.max_width_chars = 16;
+                l.has_tooltip = true;
+                l.query_tooltip.connect ((x, y, keyboard, tip) => {
+                    tip.set_text (l.label);
+                    return l.get_layout ().is_ellipsized ();
+                });
+                cell.add (l);
+            }
+            join (version, c_version, cell);
+            Responsive.hide_when_narrow (cell);
             return cell;
         }
 
         /* An empty version cell, for rows that are filled in and reused. */
         public VersionCell version_cell () {
-            var cell = new VersionCell ();
+            var cell = new VersionCell (12);   // a date fits
             join (version, c_version, cell);
             Responsive.hide_when_narrow (cell);
             return cell;
@@ -691,8 +859,8 @@ namespace SolusSM.App {
     public abstract class PackageRow : Gtk.ListBoxRow {
         protected RowColumns cols;
         protected Gtk.Image icon = new Gtk.Image ();
-        protected Gtk.Label title = new Gtk.Label ("");
-        protected Gtk.Label sum = Util.dim_label ("");
+        protected TextLine title = new TextLine (10);   // other columns are hidden first
+        protected TextLine sum = new TextLine ();
         protected Gtk.Box badges;
         protected VersionCell version;
         protected Gtk.Button button = new Gtk.Button ();
@@ -708,12 +876,9 @@ namespace SolusSM.App {
 
             var text = new Gtk.Box (Gtk.Orientation.VERTICAL, 2);
             text.hexpand = true;
-            title.xalign = 0;
-            title.ellipsize = Pango.EllipsizeMode.END;
-            title.width_chars = 10;   // other columns are hidden first
             title.get_style_context ().add_class ("sm-pkg-name");
             text.add (title);
-            sum.ellipsize = Pango.EllipsizeMode.END;
+            sum.get_style_context ().add_class ("dim-label");
             text.add (sum);
             box.add (text);
 
@@ -733,60 +898,151 @@ namespace SolusSM.App {
         }
     }
 
-    /* A version, and below it a size or date. Its text can change when the row is reused. */
-    public class VersionCell : Gtk.Box {
-        private Gtk.Label main;
-        private Gtk.Label second;
+    /*
+     * One line of text in a list row, cut with "…" at the end. Unlike a
+     * Gtk.Label it always asks for the same size, whatever its text, so filling
+     * a reused row in lays nothing out again, and the text is shaped once, when
+     * it is drawn. In a fast scroll that is most of the work of a frame.
+     */
+    public class TextLine : Gtk.Widget {
+        private string text = "";
+        private int chars;
+        private bool at_end;
+        private Pango.Layout? layout = null;
+        private int line_h = 0;
+        private int char_w = 0;
 
-        public VersionCell () {
-            Object (orientation: Gtk.Orientation.VERTICAL, spacing: 2);
-            valign = Gtk.Align.CENTER;
-            main = Util.dim_label ("");
-            main.xalign = 1;
-            main.ellipsize = Pango.EllipsizeMode.END;   // the full version shows on hover
-            main.max_width_chars = 16;
-            add (main);
-            second = Util.dim_label ("");
-            second.xalign = 1;
-            second.no_show_all = true;
-            add (second);
+        /* chars: the width it asks for, in average characters. at_end: aligned to the end instead of the start. */
+        public TextLine (int chars = 0, bool at_end = false) {
+            this.chars = chars;
+            this.at_end = at_end;
+            set_has_window (false);
+            visible = true;
         }
 
-        public void set_text (string text, string? below = null) {
-            if (main.label != text) main.label = text;
-            main.tooltip_text = text.length > 16 ? text : null;
-            second.visible = below != null;
-            if (below != null && second.label != below) second.label = below;
+        static construct {
+            set_css_name ("label");
+        }
+
+        public string label {
+            get { return text; }
+            set {
+                if (value == text) return;
+                text = value;
+                if (layout != null) layout.set_text (one_line (text), -1);
+                get_accessible ().set_name (text);
+                queue_draw ();
+            }
+        }
+
+        private static string one_line (string s) {
+            return "\n" in s ? s.replace ("\n", " ") : s;
+        }
+
+        /* Whether the text is cut at its present width. */
+        public bool is_cut () {
+            make_layout ();
+            layout.set_width (get_allocated_width () * Pango.SCALE);
+            return layout.is_ellipsized ();
+        }
+
+        private void make_layout () {
+            if (layout != null) return;
+            layout = create_pango_layout (one_line (text));
+            layout.set_ellipsize (Pango.EllipsizeMode.END);
+            layout.set_single_paragraph_mode (true);
+            var m = layout.get_context ().get_metrics (null, null);
+            line_h = (m.get_ascent () + m.get_descent () + Pango.SCALE - 1) / Pango.SCALE;
+            char_w = int.max (m.get_approximate_char_width (), m.get_approximate_digit_width ());
+        }
+
+        public override void style_updated () {
+            layout = null;   // the font may have changed
+            base.style_updated ();
+        }
+
+        public override void screen_changed (Gdk.Screen? before) {
+            layout = null;
+        }
+
+        public override void direction_changed (Gtk.TextDirection before) {
+            layout = null;
+            base.direction_changed (before);
+        }
+
+        public override Gtk.SizeRequestMode get_request_mode () { return Gtk.SizeRequestMode.CONSTANT_SIZE; }
+
+        public override void get_preferred_width (out int min, out int nat) {
+            make_layout ();
+            min = nat = (chars * char_w + Pango.SCALE - 1) / Pango.SCALE;
+        }
+
+        public override void get_preferred_height (out int min, out int nat) {
+            make_layout ();
+            min = nat = line_h;
+        }
+
+        public override bool draw (Cairo.Context cr) {
+            if (text == "") return false;
+            make_layout ();
+            int w = get_allocated_width ();
+            layout.set_width (w * Pango.SCALE);
+            bool right = at_end != (get_direction () == Gtk.TextDirection.RTL);
+            // With a width set Pango aligns the line itself, by the direction of its text.
+            layout.set_alignment (Pango.Alignment.LEFT);
+            Pango.Rectangle ink, box;
+            layout.get_pixel_extents (out ink, out box);
+            int x = (right ? w - box.width : 0) - box.x;
+            int y = (get_allocated_height () - box.height) / 2;
+            get_style_context ().render_layout (cr, x, y, layout);
+            return false;
         }
     }
 
-    /* Screenshots, cached on disk. Fetched with GIO, or curl as a fallback. */
+    /*
+     * A version, and below it a size or date. Its text can change when the row
+     * is reused. In the long lists it always has the same width, whatever the
+     * versions and the window, so nothing moves between searches, pages and
+     * window sizes. A longer version is cut and shown whole on hover.
+     */
+    public class VersionCell : Gtk.Box {
+        private TextLine main;
+        private TextLine second;
+
+        public VersionCell (int chars) {
+            Object (orientation: Gtk.Orientation.VERTICAL, spacing: 2);
+            valign = Gtk.Align.CENTER;
+            main = new TextLine (chars, true);
+            main.get_style_context ().add_class ("dim-label");
+            add (main);
+            second = new TextLine (0, true);
+            second.get_style_context ().add_class ("dim-label");
+            second.no_show_all = true;
+            second.visible = false;
+            add (second);
+            second.has_tooltip = true;
+            second.query_tooltip.connect ((x, y, keyboard, tip) => {
+                tip.set_text (second.label);
+                return second.is_cut ();
+            });
+            main.has_tooltip = true;
+            main.query_tooltip.connect ((x, y, keyboard, tip) => {
+                tip.set_text (main.label);
+                return main.is_cut ();
+            });
+        }
+
+        public void set_text (string text, string? below = null) {
+            main.label = text;
+            if (second.visible != (below != null)) second.visible = below != null;
+            if (below != null) second.label = below;
+        }
+    }
+
     namespace Images {
-        public async Gdk.Pixbuf? load (string url, int max_width, Cancellable? c = null) {
-            var dir = Path.build_filename (Environment.get_user_cache_dir (), "solus-sm", "screenshots");
-            DirUtils.create_with_parents (dir, 0755);
-            var path = Path.build_filename (dir, Checksum.compute_for_string (ChecksumType.SHA1, url));
-            if (!FileUtils.test (path, FileTest.EXISTS)) {
-                bool ok = false;
-                try {
-                    var src = File.new_for_uri (url);
-                    yield src.copy_async (File.new_for_path (path), FileCopyFlags.OVERWRITE,
-                                          Priority.LOW, c, null);
-                    ok = true;
-                } catch (Error e) {
-                    debug ("GIO fetch failed (%s), trying curl", e.message);
-                }
-                if (!ok && (url.has_prefix ("https://") || url.has_prefix ("http://"))) {
-                    try {
-                        var p = new Subprocess (SubprocessFlags.STDOUT_SILENCE | SubprocessFlags.STDERR_SILENCE,
-                                                "curl", "-sfL", "--max-time", "20", "-o", path + ".part", url);
-                        yield p.wait_async (c);
-                        if (p.get_successful ()) FileUtils.rename (path + ".part", path);
-                    } catch (Error e) {
-                        debug ("curl failed: %s", e.message);
-                    }
-                }
-            }
+        /* A screenshot, null if it can't be had. */
+        public async Gdk.Pixbuf? load (string url, int max_width) {
+            var path = yield fetch (url, screenshots ());
             try {
                 return new Gdk.Pixbuf.from_file_at_scale (path, max_width, -1, true);
             } catch (Error e) {

@@ -11,13 +11,13 @@ option('firmware', type: 'feature', value: 'auto',
   description: 'Device firmware updates through fwupdmgr (fwupd)')
 
 option('sync_notes', type: 'feature', value: 'auto',
-  description: 'Weekly sync notes from the Solus blog on the Updates page (needs eopkg)')
+  description: 'Weekly sync notes from the Solus blog on the Updates page (shown only on Solus)')
 
-# Example OS, a made-up distribution: a package manager and update notes in
-# backends/example and backends/example-notes, as templates for other
+# Example OS, a made-up distribution: a package manager, update notes and a page in
+# backends/example, notes/example-notes and pages/example-upgrade, as templates for other
 # distributions. Off by default; never for a real system.
 option('examples', type: 'boolean', value: false,
-  description: 'Example backends: a template package manager and update notes (changes nothing on the system)')
+  description: 'Example backends: a template package manager, update notes and a page (changes nothing on the system)')
 
 # Where the notifier autostarts from. Empty: <sysconfdir>/xdg/autostart.
 # Solus packages use /usr/share/xdg/autostart (nothing in /etc).
@@ -25,4 +25,4 @@ option('autostart_dir', type: 'string', value: '',
   description: 'Directory for the notifier autostart file')
 
 # Front ends
-option('app', type: 'feature', value: 'auto', description: 'GTK3 application (solus-sm)')
+option('app', type: 'feature', value: 'auto', description: 'GTK3 application (sol-sm)')

@@ -1,5 +1,5 @@
 /* The Maintenance page: cleanup tasks, system checks and a link to the update history. */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public class MaintenancePage : Gtk.Box {
         private unowned PageHost host;

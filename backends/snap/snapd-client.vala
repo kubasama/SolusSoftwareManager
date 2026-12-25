@@ -3,7 +3,7 @@
  * Replies are {"type": "sync"|"async"|"error", "status-code": N,
  * "result": ..., "change": "id"}.
  */
-namespace SolusSM.Snap {
+namespace SolSM.Snap {
 
     public class Reply {
         public string type = "";
@@ -29,6 +29,10 @@ namespace SolusSM.Snap {
             Object (socket_path: socket_path);
         }
 
+        /* Seconds without a sign of life until a read is given up: snapd itself, and when it asks the store. */
+        public uint timeout = 15;
+        public uint store_timeout = 45;
+
         public bool exists () {
             return FileUtils.test (socket_path, FileTest.EXISTS);
         }
@@ -47,11 +51,15 @@ namespace SolusSM.Snap {
 
         public async Reply request (string method, string path, string? body, Cancellable? c = null) throws Error {
             var client = new SocketClient ();
+            // Only for lists. Starting a change waits for the password, and following one must not
+            // end early because snapd is busy with it.
+            if (method == "GET" && path.has_prefix ("/v2/find")) client.timeout = store_timeout;
+            else if (method == "GET" && path.has_prefix ("/v2/snaps")) client.timeout = timeout;
             var conn = yield client.connect_async (new UnixSocketAddress (socket_path), c);
 
             var req = new StringBuilder ();
             req.append ("%s %s HTTP/1.1\r\nHost: snapd\r\nConnection: close\r\n".printf (method, path));
-            req.append ("User-Agent: solus-sm\r\n");
+            req.append ("User-Agent: sol-sm\r\n");
             // Lets snapd ask polkit instead of failing.
             req.append ("X-Allow-Interaction: true\r\n");
             if (body != null) {

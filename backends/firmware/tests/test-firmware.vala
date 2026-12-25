@@ -1,6 +1,6 @@
 /* FwupdBackend against tests/fake-fwupdmgr. */
-using SolusSM;
-using SolusSM.Test;
+using SolSM;
+using SolSM.Test;
 
 class LogSink : Object, ProgressSink {
     public GenericArray<string> logs = new GenericArray<string> ();
@@ -13,7 +13,7 @@ class LogSink : Object, ProgressSink {
 }
 
 async void run_tests (string fake) {
-    var state = Path.build_filename (Environment.get_tmp_dir (), "solus-sm-fwupd-%d".printf ((int) Random.next_int () % 100000));
+    var state = Path.build_filename (Environment.get_tmp_dir (), "sol-sm-fwupd-%d".printf ((int) Random.next_int () % 100000));
     FileUtils.remove (state);
     Environment.set_variable ("FAKE_FWUPD_STATE", state, true);
     var be = new Firmware.FwupdBackend (fake);

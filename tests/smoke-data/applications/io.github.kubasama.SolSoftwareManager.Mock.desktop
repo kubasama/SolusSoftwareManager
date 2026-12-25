@@ -1,0 +1,8 @@
+# Stands in for the installed desktop file in the ui-smoke test, so
+# Preferences shows its "Opening files" switches.
+[Desktop Entry]
+Type=Application
+Name=Software (smoke test)
+Exec=true %U
+NoDisplay=true
+MimeType=application/x-eopkg;application/vnd.flatpak;application/vnd.flatpak.ref;

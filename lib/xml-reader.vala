@@ -8,7 +8,7 @@
  * current element is on the path: parent (0) is the element itself,
  * parent (1) its parent and so on.
  */
-namespace SolusSM {
+namespace SolSM {
 
     public abstract class XmlReader {
         private Quark[] path = new Quark[32];

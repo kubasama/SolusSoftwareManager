@@ -10,9 +10,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-repo=kubasama/SolusSoftwareManager
+repo=kubasama/SolSoftwareManager
 yml=packaging/package.yml
-metainfo=data/org.solus_sm.SoftwareManager.metainfo.xml
+metainfo=data/io.github.kubasama.SolSoftwareManager.metainfo.xml
 publish=0
 [[ "${1:-}" == "--publish" ]] && publish=1
 
@@ -48,7 +48,7 @@ PY
 echo "package.yml: $version-$release ($sha)"
 
 (cd packaging && sudo solbuild build package.yml)
-pkg=$(ls -t packaging/solus-sm-"$version"-"$release"-*.eopkg | grep -v dbginfo | head -1)
+pkg=$(ls -t packaging/sol-sm-"$version"-"$release"-*.eopkg | grep -v dbginfo | head -1)
 echo "Built $pkg"
 
 if (( publish )); then

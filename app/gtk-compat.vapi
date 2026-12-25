@@ -3,7 +3,7 @@
  * GTK headers (3.24.5x) disagree on C types, which GCC 15 flags. Same
  * functions, declared with the headers' exact types.
  */
-namespace SolusSM.App.GtkCompat {
+namespace SolSM.App.GtkCompat {
     [CCode (cname = "gtk_dialog_get_content_area", cheader_filename = "gtk/gtk.h")]
     public unowned Gtk.Widget dialog_content (Gtk.Dialog dialog);
 

@@ -1,18 +1,18 @@
 /*
- * Runs solus-sm-helper through pkexec and turns its JSON events into
+ * Runs sol-sm-helper through pkexec and turns its JSON events into
  * ProgressSink calls. The request goes to its stdin.
  *
- * Repository changes, Third Party builds and package files go through solus-sm-trust, whose
+ * Repository changes, Third Party builds and package files go through sol-sm-trust, whose
  * polkit action asks for the password every time.
  *
  * For development and tests:
- *   SOLUS_SM_HELPER=/path/to/helper   use another helper (solus-sm-refresh and
- *                                     solus-sm-trust are expected next to it)
- *   SOLUS_SM_PRETEND=1                no pkexec, the helper only reports what it would do
- *   SOLUS_SM_DRY_RUN=1                eopkg resolves but changes nothing (needs root)
- *   SOLUS_SM_HELPER_DIRECT=1          skip pkexec
+ *   SOL_SM_HELPER=/path/to/helper   use another helper (sol-sm-refresh and
+ *                                   sol-sm-trust are expected next to it)
+ *   SOL_SM_PRETEND=1                no pkexec, the helper only reports what it would do
+ *   SOL_SM_DRY_RUN=1                eopkg resolves but changes nothing (needs root)
+ *   SOL_SM_HELPER_DIRECT=1          skip pkexec
  */
-namespace SolusSM.Eopkg {
+namespace SolSM.Eopkg {
 
     public class HelperClient : Object {
         public const string DEFAULT_PATH = Eopkg.Config.HELPER_PATH;
@@ -36,35 +36,39 @@ namespace SolusSM.Eopkg {
         private int64 completed_sum = 0;
         private Error? reported = null;
         private bool finished_ok = false;
+        /* With PLAN_CHANGED: what eopkg would do that the request didn't expect. */
+        public string[] unplanned_install { get; private set; default = {}; }
+        public string[] unplanned_upgrade { get; private set; default = {}; }
+        public string[] unplanned_remove { get; private set; default = {}; }
         /* The helper's verify report. */
         public Json.Object? verify_report { get; private set; default = null; }
 
         public HelperClient () {
-            helper_path = Environment.get_variable ("SOLUS_SM_HELPER") ?? DEFAULT_PATH;
+            helper_path = Environment.get_variable ("SOL_SM_HELPER") ?? DEFAULT_PATH;
         }
 
         public static bool pretend_mode () {
-            return Environment.get_variable ("SOLUS_SM_PRETEND") != null;
+            return Environment.get_variable ("SOL_SM_PRETEND") != null;
         }
 
         static bool direct_mode () {
-            return pretend_mode () || Environment.get_variable ("SOLUS_SM_HELPER_DIRECT") != null;
+            return pretend_mode () || Environment.get_variable ("SOL_SM_HELPER_DIRECT") != null;
         }
 
         /* The refresh-only helper sits next to the full one. */
         public string refresh_path () {
-            var env = Environment.get_variable ("SOLUS_SM_REFRESH");
+            var env = Environment.get_variable ("SOL_SM_REFRESH");
             if (env != null) return env;
-            return sibling ("solus-sm-refresh", Config.REFRESH_PATH);
+            return sibling ("sol-sm-refresh", Config.REFRESH_PATH);
         }
 
         /* The helper for repository and Third Party requests. */
         public string trust_path () {
-            return sibling ("solus-sm-trust", Config.TRUST_PATH);
+            return sibling ("sol-sm-trust", Config.TRUST_PATH);
         }
 
         private string sibling (string name, string installed) {
-            if (Environment.get_variable ("SOLUS_SM_HELPER") != null)
+            if (Environment.get_variable ("SOL_SM_HELPER") != null)
                 return Path.build_filename (Path.get_dirname (helper_path), name);
             return installed;
         }
@@ -74,6 +78,21 @@ namespace SolusSM.Eopkg {
             if (request == null || request.get_node_type () != Json.NodeType.OBJECT) return false;
             var o = request.get_object ();
             return o.has_member ("repo") || o.has_member ("third_party") || o.has_member ("install_files");
+        }
+
+        /*
+         * What the helper says about the installed eopkg, without root: "version",
+         * "state" ("tested", "untested" or "unknown") and "unfinished", whether the
+         * last change was interrupted. Empty if there is no answer.
+         */
+        public async Json.Object eopkg_state () {
+            try {
+                var r = yield Command.run ({ helper_path, "--eopkg-version" });
+                if (r.status == 0) return JsonUtil.parse_object (r.output);
+            } catch (Error e) {
+                debug ("eopkg version: %s", e.message);
+            }
+            return new Json.Object ();
         }
 
         /* Whether a refresh runs without a password prompt (the refresh helper's polkit policy allows it). */
@@ -96,7 +115,7 @@ namespace SolusSM.Eopkg {
             }
         }
 
-        /* refresh_only runs solus-sm-refresh, which takes no request. */
+        /* refresh_only runs sol-sm-refresh, which takes no request. */
         public async void run (Json.Node? request, ProgressSink sink, Cancellable? c = null,
                                bool refresh_only = false) throws Error {
             string[] argv = {};
@@ -108,11 +127,11 @@ namespace SolusSM.Eopkg {
             argv += program;
             if (pretend) argv += "--pretend";
             if (refresh_only && direct) argv += "--refresh-only";
-            if (!refresh_only && Environment.get_variable ("SOLUS_SM_DRY_RUN") != null) argv += "--dry-run";
+            if (!refresh_only && Environment.get_variable ("SOL_SM_DRY_RUN") != null) argv += "--dry-run";
 
             c?.set_error_if_cancelled ();
             if (!FileUtils.test (program, FileTest.IS_EXECUTABLE)) {
-                throw new BackendError.FAILED ("Helper not found or not executable at %s (set SOLUS_SM_HELPER or install it)",
+                throw new BackendError.FAILED ("Helper not found or not executable at %s (set SOL_SM_HELPER or install it)",
                                                program);
             }
             sink.set_phase (direct ? Phase.QUEUED : Phase.AUTHORIZING);
@@ -372,6 +391,13 @@ namespace SolusSM.Eopkg {
                 sink.log_line ("[error] " + msg);
                 switch (kind) {
                 case "locked":   reported = new BackendError.LOCKED ("%s", msg); break;
+                case "unsure":   reported = new BackendError.UNSURE ("%s", msg); break;
+                case "unplanned":
+                    unplanned_install = JsonUtil.strings (ev, "install");
+                    unplanned_upgrade = JsonUtil.strings (ev, "upgrade");
+                    unplanned_remove = JsonUtil.strings (ev, "remove");
+                    reported = new BackendError.PLAN_CHANGED ("%s", msg);
+                    break;
                 case "not_root": reported = new BackendError.NOT_AUTHORIZED ("%s", msg); break;
                 default:         reported = new BackendError.FAILED ("%s", msg); break;
                 }
@@ -383,6 +409,7 @@ namespace SolusSM.Eopkg {
                 break;
             }
         }
+
 
         /* Total bytes of the download phase: eopkg's own, else the plan's. 0 if unknown. */
         private int64 bytes_total () {

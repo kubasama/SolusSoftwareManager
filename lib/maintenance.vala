@@ -2,7 +2,7 @@
  * Tasks for the Maintenance page. Separate from Backend because not every
  * task belongs to a package manager.
  */
-namespace SolusSM {
+namespace SolSM {
 
     public enum TaskImpact {
         SAFE,          // nothing can break, e.g. clearing the cache
@@ -43,6 +43,9 @@ namespace SolusSM {
         public abstract async TaskEstimate estimate (Cancellable? cancellable = null) throws Error;
 
         public abstract async void run (ProgressSink sink, Cancellable? cancellable = null) throws Error;
+
+        /* Whether the computer has to restart after it succeeded. The app then shows its restart bar. */
+        public virtual bool needs_restart () { return false; }
 
         /* What the last run found, or null. */
         public virtual string? outcome () { return null; }

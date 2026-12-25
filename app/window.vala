@@ -1,4 +1,4 @@
-namespace SolusSM.App {
+namespace SolSM.App {
 
     /*
      * The main window: layout, navigation and the dialogs. What happens when
@@ -34,6 +34,11 @@ namespace SolusSM.App {
         private Gtk.InfoBar error_bar;
         private Gtk.Label error_label;
         private Gtk.InfoBar restart_bar;
+        private Gtk.InfoBar wait_bar;       // only while a change runs
+        private Gtk.InfoBar updated_bar;    // the app itself was updated
+        private Gtk.Box notice_box;      // a bar per Backend.notices ()
+        private GenericSet<string> notices_closed = new GenericSet<string> (str_hash, str_equal);
+        private ModulePage[] modules = {};
         private Gtk.Revealer toast;
         private Gtk.Label toast_label;
         private uint toast_id = 0;
@@ -79,13 +84,13 @@ namespace SolusSM.App {
         }
 
         public MainWindow (Application app) {
-            Object (application: app, default_width: 960, default_height: 680, title: _("Software"));
+            Object (application: app, default_width: 960, default_height: 680, title: _("Software Manager"));
             _registry = app.registry;
             _settings = app.settings;
             _history_model = new HistoryModel (_registry);
 
             var css = new Gtk.CssProvider ();
-            css.load_from_resource ("/org/solus_sm/style.css");
+            css.load_from_resource ("/io/github/kubasama/SolSoftwareManager/style.css");
             Gtk.StyleContext.add_provider_for_screen (get_screen (), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
             // Badge colors from Preferences.
             var colors = new Gtk.CssProvider ();
@@ -99,7 +104,7 @@ namespace SolusSM.App {
 
             var header = new Gtk.HeaderBar ();
             header.show_close_button = true;
-            header.title = _("Software");
+            header.title = _("Software Manager");
             // The icon spins while checking.
             refresh_btn = new Gtk.Button.from_icon_name ("view-refresh-symbolic", Gtk.IconSize.BUTTON);
             refresh_btn.tooltip_text = _("Check for updates (F5)");
@@ -111,7 +116,7 @@ namespace SolusSM.App {
             top.append (_("Preferences"), "win.preferences");
             menu.append_section (null, top);
             var bottom = new GLib.Menu ();
-            bottom.append (_("About Software"), "app.about");
+            bottom.append (_("About Software Manager"), "app.about");
             menu.append_section (null, bottom);
             var menu_btn = new Gtk.MenuButton ();
             var dots = new Gtk.Image.from_icon_name ("view-more-symbolic", Gtk.IconSize.LARGE_TOOLBAR);
@@ -164,6 +169,16 @@ namespace SolusSM.App {
             pages.add_titled (maintenance, "maintenance", _("Maintenance"));
             pages.child_set_property (maintenance, "icon-name", "sm-maintenance-symbolic");
 
+            // Pages of their own, from pages/.
+            foreach (var p in app.pages.providers ()) {
+                var m = new ModulePage (p, this);
+                var w = p.create (m);
+                w.show_all ();
+                pages.add_titled (w, m.name, p.title);
+                pages.child_set_property (w, "icon-name", p.icon_name);
+                modules += m;
+            }
+
             // Focus the search box when opening Browse or Installed.
             pages.notify["visible-child"].connect (() => {
                 var name = pages.visible_child_name;
@@ -185,6 +200,10 @@ namespace SolusSM.App {
 
             sidebar = new Sidebar (pages, { "maintenance" });
             updates.count_changed.connect ((n) => sidebar.set_count ("updates", n));
+            foreach (var m in modules) {
+                var name = m.name;
+                m.badge_changed.connect ((text) => sidebar.set_badge (name, text));
+            }
             maintenance.reclaimable_changed.connect ((b) =>
                 sidebar.set_badge ("maintenance", b >= 1000000 ? Format.size ((int64) b) : ""));
 
@@ -264,15 +283,23 @@ namespace SolusSM.App {
             error_bar.response.connect (() => error_bar.revealed = false);
             error_bar.revealed = false;
 
-            restart_bar = new Gtk.InfoBar ();
-            restart_bar.message_type = Gtk.MessageType.WARNING;
-            var restart_label = new Gtk.Label (_("Restart the computer to finish installing updates."));
-            restart_label.wrap = true;
-            restart_label.xalign = 0;
-            ((Gtk.Container) GtkCompat.infobar_content (restart_bar)).add (restart_label);
+            wait_bar = text_bar (Gtk.MessageType.INFO, _("Wait until the current operation has finished."));
+            wait_bar.response.connect (() => wait_bar.revealed = false);
+            wait_bar.revealed = false;
+
+            updated_bar = text_bar (Gtk.MessageType.INFO, _("Software Manager was updated. The new version is used after it is started again."));
+            updated_bar.add_button (_("Start Again"), 1);
+            updated_bar.response.connect ((r) => {
+                if (r == 1 && !may_close ()) return;
+                updated_bar.revealed = false;
+                if (r == 1) ((Application) application).restart ();
+            });
+            updated_bar.revealed = false;
+
+            restart_bar = text_bar (Gtk.MessageType.WARNING, _("Restart the computer to finish installing updates."));
             restart_bar.add_button (_("Restart Now"), 1);
-            restart_bar.show_close_button = true;
             restart_bar.response.connect ((r) => {
+                if (r == 1 && !may_close ()) return;
                 if (r == 1) restart ();
                 restart_bar.revealed = false;
             });
@@ -280,7 +307,11 @@ namespace SolusSM.App {
 
             var vbox = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
             vbox.add (error_bar);
+            vbox.add (wait_bar);
             vbox.add (restart_bar);
+            vbox.add (updated_bar);
+            notice_box = new TextBox ();
+            vbox.add (notice_box);
             vbox.add (mode);
 
             // Toast
@@ -412,7 +443,45 @@ namespace SolusSM.App {
                 else stale.add (name);
             }
             maintenance.reload.begin ();
+            foreach (var m in modules) m.provider.reload.begin ();
+            show_notices.begin ();
             yield refresh_details ();
+        }
+
+        /* The enabled backends' notices, each in a bar. One that was closed stays away until the next start. */
+        private uint notices_gen = 0;
+        private async void show_notices () {
+            uint gen = ++notices_gen;
+            if (((Application) application).program.replaced ()) updated_bar.revealed = true;
+            string[] texts = {};
+            foreach (var b in registry.get_backends ())
+                foreach (var n in yield b.notices ()) texts += n.text;
+            if (gen != notices_gen) return;
+            foreach (var c in notice_box.get_children ()) c.destroy ();
+            foreach (var t in texts) if (!notices_closed.contains (t)) notice_box.add (notice_bar (t));
+        }
+
+        /* A bar above the pages with a text and a close button. */
+        private static Gtk.InfoBar text_bar (Gtk.MessageType type, string text) {
+            var bar = new Gtk.InfoBar ();
+            bar.message_type = type;
+            bar.show_close_button = true;
+            var l = new Gtk.Label (text);
+            l.wrap = true;
+            l.xalign = 0;
+            ((Gtk.Container) GtkCompat.infobar_content (bar)).add (l);
+            return bar;
+        }
+
+        private Gtk.InfoBar notice_bar (string text) {
+            var bar = text_bar (Gtk.MessageType.WARNING, text);
+            bar.get_style_context ().add_class ("sm-notice");
+            bar.response.connect (() => {
+                notices_closed.add (text);
+                bar.revealed = false;
+            });
+            bar.show_all ();
+            return bar;
         }
 
         private async void reload_page (string name) {
@@ -541,20 +610,23 @@ namespace SolusSM.App {
             yield reload_pages ();
             Util.report_slow ("startup", t0);
             watch_background_checks ();
+            start_notifier ();
+            settings.notify["background-check"].connect (() => start_notifier ());
             ready = true;
             became_ready ();
             // Show the loaded list now. The check continues in the background.
             updates.release ();
             if (check) yield refresh (true); else set_busy_bar (false);
-            if (Environment.get_variable ("SOLUS_SM_SMOKE") != null) yield smoke_test ();
+            if (Environment.get_variable ("SOL_SM_SMOKE") != null) yield smoke_test ();
         }
 
         /*
-         * SOLUS_SM_SMOKE=1 (the ui-smoke test) visits every page, searches,
+         * SOL_SM_SMOKE=1 (the ui-smoke test) visits every page, searches,
          * opens a details page, runs an update and quits.
          */
         private async void smoke_test () {
             string[] pages_order = { "browse", "installed", "maintenance", "updates" };
+            foreach (var m in modules) pages_order += m.name;
             foreach (var name in pages_order) {
                 pages.visible_child_name = name;
                 yield pause (150);
@@ -572,6 +644,7 @@ namespace SolusSM.App {
             pages.visible_child_name = "updates";
             yield refresh (false);
             print ("smoke: refresh done\n");
+            if (!yield updates.smoke_late_notes ()) { print ("smoke: notes that come late are drawn over the list\n"); Process.exit (1); }
             var acts = updates.smoke_actions ();
             try {
                 var plans = yield registry.plan (acts);
@@ -582,8 +655,58 @@ namespace SolusSM.App {
             }
             print ("smoke: update ran, %d action(s)\n", acts.length);
             yield pause (200);
+            var sources = new SourcesDialog (this, this);
+            sources.present ();
+            yield pause (200);
+            sources.destroy ();
+            var prefs = new PreferencesDialog (this, registry, settings);
+            prefs.present ();
+            yield pause (200);
+            int flipped = prefs.smoke_file_switches ();
+            print ("smoke: %d file type switch(es) work\n", flipped);
+            if (flipped != 2) Process.exit (1);
+            prefs.destroy ();
+            // The window can't be closed in the middle of a change.
+            begin_work ("Test", "sm-updates-symbolic");
+            // A transaction that reports before the progress screen follows it.
+            var early = new Transaction (registry.get_backends ()[0], new Plan ("test"));
+            early.set_phase (Phase.DOWNLOADING);
+            add_steps ("Test", { new PlanStep (Phase.DOWNLOADING), new PlanStep (Phase.INSTALLING) });
+            track (early, 0);
+            if (progress.running_phase () != Phase.DOWNLOADING) { print ("smoke: missed the first step\n"); Process.exit (1); }
+            close ();
+            yield pause (200);
+            if (!get_visible () || !changing) { print ("smoke: closed during a change\n"); Process.exit (1); }
+            if (!wait_bar.revealed) { print ("smoke: no reason given\n"); Process.exit (1); }
+            finish_work ("Test", null);
+            if (wait_bar.revealed) { print ("smoke: still told to wait\n"); Process.exit (1); }
+            if (changing) { print ("smoke: still changing\n"); Process.exit (1); }
+            if (!yield smoke_ticks (acts)) { print ("smoke: ticks for what wasn't done: %s\n", progress.smoke_steps ()); Process.exit (1); }
             print ("smoke: OK\n");
-            destroy ();   // tears every page down, as closing the window does; the app quits with it
+            close ();   // as with its X; the app quits with it
+        }
+
+        /* Several sources, of which the second is canceled: its steps get no tick when the next ones run. */
+        private async bool smoke_ticks (PackageAction[] actions_in) {
+            PackageAction[] actions = actions_in;
+            Plan[] plans;
+            try { plans = yield registry.plan (actions); } catch (Error e) { return false; }
+            if (plans.length < 3) return false;
+            begin_work ("Test", "sm-updates-symbolic");
+            foreach (var p in plans) add_steps (p.backend_id, { new PlanStep (Phase.DOWNLOADING), new PlanStep (Phase.INSTALLING) });
+            var ts = registry.execute (plans);
+            int left = ts.length, i = 0;
+            foreach (var t in ts) {
+                track (t, i++);
+                t.done.connect (() => { if (--left == 0) smoke_ticks.callback (); });
+            }
+            ts[1].cancel ();
+            yield;
+            var parts = progress.smoke_steps ().split (", ");
+            bool right = parts.length == plans.length;
+            for (int k = 0; k < parts.length; k++) right &= ("done" in parts[k]) == (k != 1) && ("pending" in parts[k]) == (k == 1);
+            finish_work ("Test", null);
+            return right;
         }
 
         private async void pause (uint ms) {
@@ -632,9 +755,45 @@ namespace SolusSM.App {
             yield ops.run_task (task, est);
         }
 
+        /* A page module's task. True if it ran and succeeded. */
+        public async bool run_module_task (MaintenanceTask task, TaskEstimate? est) {
+            yield wait_ready ();
+            return yield ops.run_task (task, est);
+        }
+
         public async void run_rollback (HistoryProvider hp, HistoryEntry entry) {
             yield wait_ready ();
             yield ops.run_rollback (hp, entry);
+        }
+
+        /*
+         * A change is running, until its result is shown. Meanwhile the window stays
+         * open, and the session doesn't end or suspend without asking.
+         */
+        public bool changing { get; private set; default = false; }
+        private uint inhibited = 0;
+
+        private void mark_changing (bool on) {
+            if (on == changing) return;
+            changing = on;
+            if (on) {
+                inhibited = application.inhibit (this, Gtk.ApplicationInhibitFlags.LOGOUT | Gtk.ApplicationInhibitFlags.SUSPEND,
+                                                 _("Software is being changed"));
+            } else {
+                wait_bar.revealed = false;
+                if (inhibited != 0) application.uninhibit (inhibited);
+                inhibited = 0;
+            }
+        }
+
+        /* Whether the app may be closed now. If not, a bar says so until the change is done. */
+        public bool may_close () {
+            if (changing) wait_bar.revealed = true;
+            return !changing;
+        }
+
+        public override bool delete_event (Gdk.EventAny event) {
+            return !may_close ();   // false: GTK closes it. There is no base handler to call.
         }
 
         /* The progress screen was closed. */
@@ -654,19 +813,9 @@ namespace SolusSM.App {
             return p.state == PackageState.AVAILABLE && updates.pending_for (p.pkg_ref.backend_id) > 0;
         }
 
-        /* Shows a dialog and waits for its answer. */
-
-        /* A list in a dialog, cut after `max` lines with "… and N more". */
-        private static string listed (string[] lines, int max) {
+        private static string listed (string[] lines) {
             var b = new StringBuilder ();
-            for (int i = 0; i < lines.length; i++) {
-                if (i == max) {
-                    int more = lines.length - max;
-                    b.append ("  " + ngettext ("… and %d more", "… and %d more", more).printf (more) + "\n");
-                    break;
-                }
-                b.append ("  • %s\n".printf (lines[i]));
-            }
+            foreach (var l in lines) b.append (b.len > 0 ? "\n" : "").append ("• ").append (l);
             return b.str;
         }
 
@@ -694,19 +843,20 @@ namespace SolusSM.App {
             if (est != null && est.reclaimable_bytes > 0)
                 body.append ("\n\n" + _("This frees about %s.").printf (Format.size ((int64) est.reclaimable_bytes)));
             if (est != null && est.items.length > 0)
-                body.append ("\n\n" + _("Will be removed:") + "\n" + listed (est.items, 25));
+                body.append ("\n\n" + _("Will be removed:"));
             return yield Util.ask (this, Gtk.MessageType.QUESTION, "%s?".printf (task.title), body.str,
-                              Format.task_action (task.impact).replace ("…", ""), task.impact == TaskImpact.REVIEW);
+                              Format.task_action (task.impact).replace ("…", ""), task.impact == TaskImpact.REVIEW,
+                              est != null ? listed (est.items) : "");
         }
 
         public async bool confirm_rollback (HistoryEntry entry, RollbackCheck check) {
+            // What goes away first.
             string[] lines = {};
-            foreach (var c in check.undone)
-                lines += c.before == "" ? _("%s: removed").printf (c.name) : _("%s: back to %s").printf (c.name, c.before);
+            foreach (var c in check.undone) if (c.before == "") lines += _("%s: removed").printf (c.name);
+            foreach (var c in check.undone) if (c.before != "") lines += _("%s: back to %s").printf (c.name, c.before);
             var body = new StringBuilder (_("This undoes that change and everything after it."));
-            body.append ("\n\n").append (listed (lines, 12));
             if (check.needed > 0) {
-                body.append ("\n");
+                body.append ("\n\n");
                 if (check.cached == check.needed)
                     body.append (ngettext ("The %d older package is in the package cache.", "All %d older packages are in the package cache.", check.needed).printf (check.needed));
                 else
@@ -714,10 +864,11 @@ namespace SolusSM.App {
             }
             return yield Util.ask (this, Gtk.MessageType.WARNING,
                               _("Roll back to before %s?").printf (OperationRow.summary (entry).split (" · ")[0]), body.str,
-                              _("Roll Back"), true);
+                              _("Roll Back"), true, listed (lines));
         }
 
         public ProgressSink begin_work (string title, string icon) {
+            mark_changing (true);
             back_button.hide ();
             refresh_action.set_enabled (false);
             error_bar.revealed = false;
@@ -728,8 +879,8 @@ namespace SolusSM.App {
 
         public void add_steps (string title, PlanStep[] steps) { progress.add_section (title, steps); }
         public void track (Transaction t, int index) { progress.track (t, index); }
-        public void finish_work (string title, string? note) { progress.finish (true, title, note); }
-        public void fail_work (ErrorInfo info) { progress.fail (info); }
+        public void finish_work (string title, string? note) { mark_changing (false); progress.finish (true, title, note); }
+        public void fail_work (ErrorInfo info) { mark_changing (false); progress.fail (info); }
         public string[] work_log () { return progress.log_lines (); }
         public int pending_updates (string backend_id) { return updates.pending_for (backend_id); }
         public async void reload () { yield reload_pages (); }
@@ -770,6 +921,22 @@ namespace SolusSM.App {
         /* The background check refreshed the package lists: load them again. */
         private FileMonitor? check_monitor = null;
         private uint check_reload_id = 0;
+
+        /*
+         * Autostart runs the notifier only at login. Without this there would be none after
+         * installing the app or turning the checks on. If one is running, the new one ends at once.
+         */
+        private void start_notifier () {
+#if !MOCK_BACKENDS
+            if (!settings.background_check) return;
+            try {
+                // A session of its own, so it stays when the app's terminal is closed.
+                Process.spawn_async (null, { "sol-sm-notifier" }, null,
+                                     SpawnFlags.SEARCH_PATH | SpawnFlags.STDOUT_TO_DEV_NULL | SpawnFlags.STDERR_TO_DEV_NULL,
+                                     () => { Posix.setsid (); }, null);
+            } catch (Error e) { debug ("starting the notifier: %s", e.message); }
+#endif
+        }
 
         private void watch_background_checks () {
             try {

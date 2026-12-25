@@ -4,7 +4,7 @@
  * with data older than the change. Several requests meanwhile share that
  * one extra run.
  */
-namespace SolusSM {
+namespace SolSM {
 
     public class LoadGate : Object {
         private Async.VoidWork work;
@@ -16,8 +16,6 @@ namespace SolusSM {
         public LoadGate (owned Async.VoidWork work) {
             this.work = (owned) work;
         }
-
-        public bool is_running () { return running; }
 
         public async void load (Cancellable? c = null) throws Error {
             c?.set_error_if_cancelled ();

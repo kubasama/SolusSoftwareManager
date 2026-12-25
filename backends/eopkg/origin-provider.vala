@@ -5,7 +5,7 @@
  * backend asks each provider. A provider that knows it gives the current
  * version and a build recipe, which the helper builds with eopkg.py.
  */
-namespace SolusSM.Eopkg {
+namespace SolSM.Eopkg {
 
     public class ExternalInfo {
         public string name = "";
@@ -15,6 +15,10 @@ namespace SolusSM.Eopkg {
         public string description = "";
         public string homepage = "";
         public string license = "";
+        /* What building and running it needs from the repositories. */
+        public GenericArray<string> depends = new GenericArray<string> ();
+        /* Minimum release for each, 0 if none. */
+        public GenericArray<int> depends_min = new GenericArray<int> ();
     }
 
     public interface OriginProvider : Object {

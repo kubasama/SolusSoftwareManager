@@ -1,18 +1,18 @@
 /*
- * The last Updates list, saved to ~/.cache/solus-sm/updates.json so it can
+ * The last Updates list, saved to ~/.cache/sol-sm/updates.json so it can
  * be shown while the package databases load. Both the app and the background
  * check save it. After a background check, the notifier also touches
  * background-check, which a running app watches to reload.
  */
-namespace SolusSM.App.Snapshot {
+namespace SolSM.App.Snapshot {
 
     private string path () {
-        return Path.build_filename (Environment.get_user_cache_dir (), "solus-sm", "updates.json");
+        return Path.build_filename (Environment.get_user_cache_dir (), "sol-sm", "updates.json");
     }
 
     /* Changed after every background check. */
     public string check_stamp_path () {
-        return Path.build_filename (Environment.get_user_cache_dir (), "solus-sm", "background-check");
+        return Path.build_filename (Environment.get_user_cache_dir (), "sol-sm", "background-check");
     }
 
     /* Tells a running app that the package lists may have changed. */

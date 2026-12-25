@@ -1,5 +1,5 @@
 /* The Firmware page: devices from every DeviceProvider, with their versions and updates. */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public class FirmwarePage : Gtk.Box {
         private unowned PageHost host;

@@ -1,5 +1,5 @@
 /* Repositories and remotes. The Sources dialog is built from this interface. */
-namespace SolusSM {
+namespace SolSM {
 
     /*
      * Opens package files from outside a source: a Flatpak bundle, a
@@ -42,6 +42,16 @@ namespace SolusSM {
         }
     }
 
+    /*
+     * Numbers for sources where a higher priority wins, given in the wanted order, highest
+     * first: strictly falling, with as few changed as possible from the last one up.
+     */
+    public int[] falling_priorities (int[] now) {
+        int[] r = now;
+        for (int i = r.length - 2; i >= 0; i--) if (r[i] <= r[i + 1]) r[i] = r[i + 1] + 1;
+        return r;
+    }
+
     /* How the Sources dialog shows a provider's sources and its Add form. */
     public class SourceFormInfo : Object {
         public string list_title { get; set; default = _("Sources"); }        // "Solus repositories"
@@ -69,6 +79,7 @@ namespace SolusSM {
     public interface SourceProvider : Object {
         public virtual SourceFormInfo source_form () { return new SourceFormInfo (); }
 
+        /* May be asked before the backend has loaded, so read it from the configuration. */
         public abstract async GenericArray<PackageSource> list_sources (Cancellable? c = null) throws Error;
 
         public abstract async void add_source (string name, string url,
@@ -92,6 +103,8 @@ namespace SolusSM {
      */
     public interface DeviceProvider : Object {
         public abstract async GenericArray<Package> list_devices (Cancellable? c = null) throws Error;
+        /* What it covers, for its switch in Preferences: "Updates for hardware using fwupd." */
+        public abstract string devices_summary ();
     }
 }
 
@@ -101,7 +114,7 @@ namespace SolusSM {
  * "<installation>:<ref>". These helpers are the only place that knows the
  * format.
  */
-namespace SolusSM.Scope {
+namespace SolSM.Scope {
     public const string SYSTEM = "system";
     public const string USER = "user";
 

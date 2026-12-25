@@ -120,6 +120,14 @@ with open(os.path.join(out, "idx.tmp"), "w") as f:
         f.write(pkg(n, v, r, s, sz, extra_deps=REPO_EXTRA.get(n, ()), **REPO_FLAGS.get(n, {})))
     f.write(pkg("newapp", "2.0", 4, "A new application", 5000, extra_deps=REPO_EXTRA["newapp"], with_filler_deps=False))
     f.write(pkg("newlib", "1.5", 2, "Library newapp needs", 700, with_filler_deps=False))
+    # oldlib's new name, and a base package that isn't installed. glava's release 6 isn't meant.
+    f.write(pkg("oldlib-ng", "2.0", 4, "Library Solus renamed", 300, with_filler_deps=False, extra_deps=["oldlib-part"])
+            .replace("<PartOf>", '<Replaces><Package>oldlib</Package></Replaces><PartOf>'))
+    f.write(pkg("oldlib-part", "1.0", 1, "Part of the library", 300, with_filler_deps=False))
+    f.write(pkg("other-glava", "2.0", 1, "Replaces old releases of glava", 300, with_filler_deps=False)
+            .replace("<PartOf>", '<Replaces><Package releaseTo="5">glava</Package></Replaces><PartOf>'))
+    f.write(pkg("base-extra", "1.0", 1, "New in the base system", 200, with_filler_deps=False)
+            .replace("network.web.browser", "system.base"))
     for i in range(filler):
         rel = 2 if i == 2 else 1
         f.write(pkg(f"filler-pkg-{i}", "1.0", rel, f"Filler package number {i}", with_filler_deps=False))
@@ -140,6 +148,7 @@ installed = [
     ("spotify", "1.3.8.620", 103, "Spotify"),                    # 3rd-party, up to date
     ("flash-player-npapi", "32.0.0.403", 48, "Flash"),           # local, 2020, broken dep -> stale
     ("oldlib", "1.0", 3, "Library Solus retired"),               # on the <Obsoletes> list
+    ("oldlib-part", "1.0", 1, "Only oldlib needs it now, and oldlib-ng later"),
     ("libchain", "1.0", 1, "Library something local needs"),     # remove -> takes appchain too
     ("appchain", "1.0", 1, "Depends on libchain"),
     ("game", "0.27", 20, "A game"),                               # remove -> game-data unneeded
@@ -148,7 +157,7 @@ installed = [
 for i in range(30):                                               # deps of everything, installed
     installed.append((f"filler-pkg-{i}", "1.0", 1, f"Filler package number {i}"))
 DATES = {"flash-player-npapi": "07-14-2020"}
-EXTRA = {"flash-player-npapi": ["libgone"], "appchain": ["libchain"], "game": ["game-data"]}
+EXTRA = {"flash-player-npapi": ["libgone"], "appchain": ["libchain"], "game": ["game-data"], "oldlib": ["oldlib-part"]}
 EMAIL = {"flash-player-npapi": "joshua@stroblindustries.com", "oldlib": "someone@getsol.us"}
 TP = {"google-chrome-stable": ("network/web/browser/google-chrome-stable", "158.0.8127.36", 426),
       "spotify": ("multimedia/music/spotify", "1.3.8.620", 103),
@@ -164,9 +173,11 @@ for n, (path, v, r) in TP.items():
         <Homepage>https://example.com/{n}</Homepage>
         <License>Distributable</License>
         <Archive sha1sum="x" type="binary">https://example.com/{n}.deb</Archive>
+        <BuildDependencies><Dependency>{"newlib" if n == "slack-desktop" else "filler-pkg-0"}</Dependency></BuildDependencies>
     </Source>
     <Package>
         <Name>{n}</Name>
+        <RuntimeDependencies><Dependency releaseFrom="1">filler-pkg-1</Dependency></RuntimeDependencies>
     </Package>
     <History>
         <Update release="{r}">
@@ -190,8 +201,18 @@ for n, v, r, s in installed:
             date=DATES.get(n, "2026-11-24"), extra_deps=EXTRA.get(n, ()),
             with_filler_deps=not n.startswith("filler-")) + "</PISI>\n")
     w(f"var/lib/eopkg/package/{n}-{v}-{r}/files.xml", "<Files/>\n")
+# A self-made package with menu entries: a hidden one, then the app's.
+w("var/lib/eopkg/package/my-budgie-tool-0.1-1/files.xml", """<Files>
+    <File><Path>usr/share/applications/my.Tool.Autostart.desktop</Path><Type>data</Type></File>
+    <File><Path>usr/share/applications/my.Tool.desktop</Path><Type>data</Type></File>
+</Files>
+""")
+w("usr/share/applications/my.Tool.Autostart.desktop", "[Desktop Entry]\nName=Hidden\nIcon=wrong\nNoDisplay=true\n")
+# In the repo but not in the catalog: found by name. Hidden, so an icon but no Open button.
+w("usr/share/applications/game.desktop", "[Desktop Entry]\nName=Game\nIcon=game-icon\nNoDisplay=true\n")
+w("usr/share/applications/my.Tool.desktop", "[Desktop Entry]\nName=My Tool\nIcon=my-tool\n")
 
-w("var/lib/eopkg/info/autoinstalled", "brave\ngame-data\n")
+w("var/lib/eopkg/info/autoinstalled", "brave\ngame-data\noldlib-part\n")
 
 # Solus-style AppStream catalog (/usr/share/swcatalog): a desktop entry for
 # firefox with a cached icon and two local screenshots (file:// URLs).

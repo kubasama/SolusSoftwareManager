@@ -4,7 +4,7 @@
  *   all_or_nothing  everything is updated together (eopkg)
  *   companions      runtimes that are updated along with their apps (Flatpak)
  */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public enum CheckState { NONE, SOME, ALL }
 
@@ -159,6 +159,20 @@ namespace SolusSM.App {
                 if (g.items.length + g.companions.length == 0) continue;
                 groups.add (g);
                 g.changed.connect (() => changed ());
+            }
+        }
+
+        /* Whether these are the updates a provider's notes are about. */
+        public bool wants_notes (NotesProvider n, BackendRegistry registry) {
+            switch (n.timing ()) {
+            case NotesTiming.WITH_SYSTEM_UPDATES:
+                foreach (var b in registry.get_backends ()) if (b.source == SourceKind.SYSTEM && group (b.id) != null) return true;
+                return false;
+            case NotesTiming.WITH_UPDATES_OF:
+                foreach (var id in n.updates_of ()) if (group (id) != null) return true;
+                return false;
+            default:
+                return true;
             }
         }
 

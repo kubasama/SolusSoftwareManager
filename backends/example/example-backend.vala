@@ -6,10 +6,10 @@
  * Nothing here touches the system: "installing" writes to the JSON files of
  * Store and downloads are simulated.
  */
-namespace SolusSM.Example {
+namespace SolSM.Example {
 
     public class ExampleBackend : Object, Backend, SourceProvider, MaintenanceProvider, HistoryProvider,
-                                  FileProvider, UpdateNotesHost {
+                                  FileProvider {
         public const string ID = "example";
         /* The optional catalog, and Package.update_group of its packages. */
         public const string CATALOG_EXTRAS = "extras";
@@ -27,13 +27,10 @@ namespace SolusSM.Example {
         /* The system package manager: its texts name the distribution in the app. */
         public SourceKind source       { get { return SourceKind.SYSTEM; } }
         /* One change at a time, like most package managers. */
-        public bool       exclusive    { get { return true; } }
 
         public Store store { get; construct; }
         /* Milliseconds per simulated download step. Tests set 0. */
         public uint step_ms = 60;
-        /* Notes above its updates, if a module brings them (backends/example-notes). */
-        public UpdateNotesProvider? notes_provider { get; set; default = null; }
         private bool extras_on = false;
         /* This process holds the lock file. */
         private bool holding_lock = false;
@@ -45,16 +42,14 @@ namespace SolusSM.Example {
         /* How the app names it. */
 
         public string short_name () { return "Example OS"; }
-        public string search_hint () { return _("Search Example OS"); }
         public string tool_name () { return "example-pm"; }
         public string obsolete_note () { return _("Example OS no longer ships this package."); }
         public bool can_be_disabled () { return false; }
-        public UpdateNotesProvider? update_notes () { return notes_provider; }
 
         public AboutLine[] about_lines () {
             return { new AboutLine (_("Example OS is made up: its backend is a template for real ones.")),
                      new AboutLine (_("Writing a backend"),
-                                    "https://github.com/kubasama/SolusSoftwareManager/tree/main/backends/example") };
+                                    "https://github.com/kubasama/SolSoftwareManager/tree/main/backends/example") };
         }
 
         /* Rows in Preferences → Sources, filters and badges. */

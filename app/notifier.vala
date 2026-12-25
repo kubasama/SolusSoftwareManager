@@ -1,10 +1,13 @@
 /*
- * solus-sm-notifier checks for updates in the background and shows a
- * notification that opens the Updates page. Started at login by autostart.
+ * sol-sm-notifier checks for updates in the background and shows a
+ * notification that opens the Updates page. Started at login by autostart,
+ * and by the app if none is running. Only one runs in a session: it owns
+ * BUS_NAME. The one from autostart (--replace) takes over from one that is
+ * left from an earlier login.
  *
  * It refreshes the package lists only when that needs no password, notifies
  * once about each update and reminds about a pending restart. The time of
- * the last check is kept in ~/.cache/solus-sm so the interval holds across
+ * the last check is kept in ~/.cache/sol-sm so the interval holds across
  * logins. It exits when background checks are turned off.
  *
  * Each check runs in a child process (--check) so the long-running parent
@@ -15,9 +18,9 @@
  * It also saves the list for the app (Snapshot), so the Updates page shows it
  * at once, and an open app reloads.
  *
- * SOLUS_SM_NOTIFIER_DELAY, SOLUS_SM_NOTIFIER_INTERVAL (seconds) and --once are for testing.
+ * SOL_SM_NOTIFIER_DELAY, SOL_SM_NOTIFIER_INTERVAL (seconds) and --once are for testing.
  */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     [DBus (name = "org.freedesktop.Notifications")]
     interface Notifications : Object {
@@ -89,17 +92,23 @@ namespace SolusSM.App {
 
     /* The parent process: timers, notifications and opening the app. */
     public class Notifier : Object {
-        const string APP_ID = "org.solus_sm.SoftwareManager";
+        const string APP_ID = "io.github.kubasama.SolSoftwareManager";
+        const string BUS_NAME = "io.github.kubasama.SolSoftwareManager.Notifier";
+        /* Checks skipped in a row for want of a network, at most: the system may be wrong about it. */
+        const int OFFLINE_SKIPS = 8;
+        private int offline_skips = 0;
+        private DBusConnection? session = null;
         private Notifications? bus = null;
         private uint32 shown = 0;
         private uint32 restart_shown = 0;
         private string seen_path;
         private string self;
+        private ProgramFile program = new ProgramFile ();
         public MainLoop loop = new MainLoop ();
 
         public Notifier (string self) {
             this.self = self;
-            seen_path = Path.build_filename (Environment.get_user_cache_dir (), "solus-sm", "notified-updates");
+            seen_path = Path.build_filename (Environment.get_user_cache_dir (), "sol-sm", "notified-updates");
         }
 
         private static uint env_seconds (string name, uint fallback) {
@@ -107,10 +116,32 @@ namespace SolusSM.App {
             return v != null ? (uint) int.parse (v) : fallback;
         }
 
+        /* False if another notifier runs in this session. Without a session bus it can't know, and goes on. */
+        public bool claim (bool replace) {
+            const string DBUS = "org.freedesktop.DBus";
+            const string DBUS_PATH = "/org/freedesktop/DBus";
+            const uint ALLOW_REPLACEMENT = 1, REPLACE_EXISTING = 2, DO_NOT_QUEUE = 4;
+            const uint NOW_OWNER = 1;
+            try {
+                session = Bus.get_sync (BusType.SESSION);
+                session.signal_subscribe (DBUS, DBUS, "NameLost", DBUS_PATH, BUS_NAME, DBusSignalFlags.NONE,
+                                          () => loop.quit ());
+                uint flags = ALLOW_REPLACEMENT | DO_NOT_QUEUE;
+                if (replace) flags |= REPLACE_EXISTING;
+                uint32 answer;
+                session.call_sync (DBUS, DBUS_PATH, DBUS, "RequestName", new Variant ("(su)", BUS_NAME, flags),
+                                   new VariantType ("(u)"), DBusCallFlags.NONE, -1).get ("(u)", out answer);
+                return answer == NOW_OWNER;
+            } catch (Error e) {
+                warning ("session bus: %s", e.message);
+                return true;
+            }
+        }
+
         public void start (bool once) {
-            uint delay = env_seconds ("SOLUS_SM_NOTIFIER_DELAY", 5 * 60);
+            uint delay = env_seconds ("SOL_SM_NOTIFIER_DELAY", 5 * 60);
             // How often to see if a check is due. The settings can change in between.
-            uint tick = env_seconds ("SOLUS_SM_NOTIFIER_INTERVAL", 15 * 60);
+            uint tick = env_seconds ("SOL_SM_NOTIFIER_INTERVAL", 15 * 60);
             Timeout.add_seconds (delay, () => {
                 if (once) {
                     check.begin (() => {
@@ -130,18 +161,29 @@ namespace SolusSM.App {
         /* Runs a check if the interval has passed since the last one. */
         private async void maybe_check () {
             if (checking) return;
+            // It runs for the whole session: go on as the new version after an update.
+            if (program.replaced ()) {
+                program.run_installed ({}, session);
+                loop.quit ();   // it couldn't, and the bus is gone
+                return;
+            }
             var s = Settings.load ();
             if (!s.background_check) { loop.quit (); return; }
             int64 now = get_real_time () / 1000000;
             if (now - last_check () < (int64) s.check_every_hours * 3600) return;
+            // Without a network it would find nothing and count as done: look again at the next tick.
+            if (!NetworkMonitor.get_default ().network_available && offline_skips < OFFLINE_SKIPS) {
+                offline_skips++;
+                return;
+            }
+            offline_skips = 0;
             checking = true;
-            yield check ();
-            set_last_check (now);
+            if (yield check ()) set_last_check (now);
             checking = false;
         }
 
         private string last_path () {
-            return Path.build_filename (Environment.get_user_cache_dir (), "solus-sm", "last-background-check");
+            return Path.build_filename (Environment.get_user_cache_dir (), "sol-sm", "last-background-check");
         }
 
         private int64 last_check () {
@@ -159,30 +201,32 @@ namespace SolusSM.App {
             } catch (Error e) { warning ("%s", e.message); }
         }
 
-        private async void check () {
+        /* False if the check itself failed. */
+        private async bool check () {
             var settings = Settings.load ();
-            if (!settings.background_check) { loop.quit (); return; }
+            if (!settings.background_check) { loop.quit (); return true; }
             bool notify = settings.notify_updates;
             if (notify && RestartMarker.pending ())
                 restart_shown = yield send (restart_shown, _("Restart to finish updating"),
                                             _("Some installed updates take effect only after a restart."));
             string out_s;
             try {
-                var proc = SolusSM.Compat.subprocess_newv ({ self, "--check" }, SubprocessFlags.STDOUT_PIPE);
+                var proc = SolSM.Compat.subprocess_newv ({ self, "--check" }, SubprocessFlags.STDOUT_PIPE);
                 yield proc.communicate_utf8_async (null, null, out out_s, null);
-                if (!proc.get_successful ()) return;
+                if (!proc.get_successful ()) return false;
             } catch (Error e) {
                 warning ("check: %s", e.message);
-                return;
+                return false;
             }
             var lines = (out_s ?? "").strip ().split ("\n");
-            if (!notify || lines.length < 4) return;
+            if (!notify || lines.length < 4) return true;
             // Only if something is new: installing some of the updates is no news.
             var seen = notified ();
             string[] fresh = {};
             foreach (var key in lines[3:lines.length]) if (!(key in seen)) fresh += key;
-            if (fresh.length == 0) return;
+            if (fresh.length == 0) return true;
             if (yield show (lines[1], lines[2])) remember (seen, fresh);
+            return true;
         }
 
         /* Keys of the updates already notified about, oldest first. */
@@ -233,8 +277,8 @@ namespace SolusSM.App {
                     try { yield bus.close_notification (old); }
                     catch (Error e) { debug ("closing the old notification: %s", e.message); }   // already gone
                 }
-                var id = yield bus.send (_("Software"), 0, "system-software-install", title, text,
-                                         { "default", _("Open Software"), "open", _("Open Software") }, hints, -1);
+                var id = yield bus.send (_("Software Manager"), 0, "system-software-install", title, text,
+                                         { "default", _("Open Software Manager"), "open", _("Open Software Manager") }, hints, -1);
                 debug ("notified: %s: %s", title, text);
                 return id;
             } catch (Error e) {
@@ -246,10 +290,10 @@ namespace SolusSM.App {
         private static void open_updates () {
             try {
                 // Detached, since the app outlives the notifier.
-                Process.spawn_async (null, { "solus-sm", "--updates" }, null,
+                Process.spawn_async (null, { "sol-sm", "--updates" }, null,
                                      SpawnFlags.SEARCH_PATH | SpawnFlags.STDOUT_TO_DEV_NULL | SpawnFlags.STDERR_TO_DEV_NULL,
                                      null, null);
-            } catch (Error e) { warning ("starting solus-sm: %s", e.message); }
+            } catch (Error e) { warning ("starting sol-sm: %s", e.message); }
         }
     }
 
@@ -262,7 +306,10 @@ namespace SolusSM.App {
     }
 
     public static int main (string[] args) {
-        SolusSM.Config.init_i18n ();
+        SolSM.Config.init_i18n ();
+#if !MOCK_BACKENDS
+        OldName.move ();
+#endif
         if ("--check" in args) {
             var loop = new MainLoop ();
             int r = 0;
@@ -273,7 +320,9 @@ namespace SolusSM.App {
         // Looked up each time, since a reinstall replaces the binary.
         string self = Environment.find_program_in_path (args[0]) ?? args[0];
         var n = new Notifier (self);
-        n.start ("--once" in args);
+        bool once = "--once" in args;
+        if (!once && !n.claim ("--replace" in args)) return 0;
+        n.start (once);
         n.loop.run ();
         return 0;
     }

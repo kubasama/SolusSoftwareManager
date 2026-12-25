@@ -2,7 +2,7 @@
  * Snaps through snapd's REST API. snapd asks polkit itself for changes.
  * Updates come from find?select=refresh.
  */
-namespace SolusSM.Snap {
+namespace SolSM.Snap {
 
     internal class Entry {
         public string name;
@@ -26,7 +26,6 @@ namespace SolusSM.Snap {
             return { o };
         }
         /* One change at a time keeps the progress readable. */
-        public bool       exclusive    { get { return true; } }
 
         public SnapdClient client { get; construct; }
         /* Where snaps are mounted, for icons. */
@@ -35,13 +34,15 @@ namespace SolusSM.Snap {
         public string data_root { get; construct; }
         /* Milliseconds between change polls. */
         public uint poll_ms = 300;
+        /* How long snapd may be away during a change: it restarts when it updates itself. */
+        public uint away_seconds = 90;
 
         private HashTable<string, Entry> entries = new HashTable<string, Entry> (str_hash, str_equal);
         /* Store info from searches and details, for plan and execute. */
         private HashTable<string, Json.Object> catalog = new HashTable<string, Json.Object> (str_hash, str_equal);
 
         public SnapBackend (string? socket = null, string snap_root = "/snap", string data_root = "/var/snap") {
-            Object (client: new SnapdClient (socket ?? Environment.get_variable ("SOLUS_SM_SNAPD_SOCKET") ?? "/run/snapd.socket"),
+            Object (client: new SnapdClient (socket ?? Environment.get_variable ("SOL_SM_SNAPD_SOCKET") ?? "/run/snapd.socket"),
                     snap_root: snap_root, data_root: data_root);
         }
 
@@ -69,6 +70,17 @@ namespace SolusSM.Snap {
                 if (o.get_string_member_with_default ("status", "active") == "active") e.local = o;
                 else e.old_revisions.add (o);
             });
+            // Only this list has what snapd kept from the store at the install, such as the icon's address.
+            try {
+                var active = yield client.get_json ("/v2/snaps", c);
+                active.array ().foreach_element ((a, i, node) => {
+                    var o = node.get_object ();
+                    var e = fresh.lookup (o.get_string_member_with_default ("name", ""));
+                    if (e != null && e.local != null) e.local = o;
+                });
+            } catch (Error err) {
+                debug ("snap: reading the active snaps: %s", err.message);
+            }
             // The store may be unreachable. Installed snaps still show.
             try {
                 var u = yield client.get_json ("/v2/find?select=refresh", c);
@@ -102,7 +114,18 @@ namespace SolusSM.Snap {
             return JsonUtil.num (o, member);
         }
 
-        private string? local_icon (string name) {
+        /* The icon in the store's reply, only over https. */
+        private static string? store_icon (Json.Object? store) {
+            if (store == null || !store.has_member ("media")) return null;
+            foreach (var m in JsonUtil.objects (store, "media"))
+                if (str (m, "type") == "icon" && str (m, "url").has_prefix ("https://")) return str (m, "url");
+            return null;
+        }
+
+        /* An installed snap's icon file: the one snapd names, else one in the snap. */
+        private string? local_icon (string name, Json.Object local) {
+            var named = str (local, "icon");
+            if (named.has_prefix ("/") && FileUtils.test (named, FileTest.IS_REGULAR)) return named;
             foreach (var f in new string[] { "icon.png", "icon.svg", name + ".png", name + ".svg" }) {
                 var p = Path.build_filename (snap_root, name, "current", "meta", "gui", f);
                 if (FileUtils.test (p, FileTest.EXISTS)) return p;
@@ -145,7 +168,9 @@ namespace SolusSM.Snap {
                 var when = new DateTime.from_iso8601 (str (e.local, "install-date"), new TimeZone.utc ());
                 if (when != null) pkg.updated_at = when.to_unix ();
                 pkg.installed_at = first_installed (e.name, pkg.updated_at);
-                pkg.icon_path = local_icon (e.name);
+                pkg.icon_path = local_icon (e.name, e.local);
+                pkg.icon_url = store_icon (store);
+                if (pkg.icon_url == null) pkg.icon_url = store_icon (e.local);
                 if (e.newer != null) {
                     pkg.state = PackageState.UPDATABLE;
                     pkg.available_version = str (e.newer, "version");
@@ -158,6 +183,7 @@ namespace SolusSM.Snap {
                 pkg.state = PackageState.AVAILABLE;
                 pkg.available_version = str (store, "version");
                 pkg.download_size = num (store, "download-size");
+                pkg.icon_url = store_icon (store);
             }
             return pkg;
         }
@@ -249,7 +275,8 @@ namespace SolusSM.Snap {
 
         /* Plan and execute */
 
-        public async Plan plan (PackageAction[] actions, Cancellable? c = null) throws Error {
+        public async Plan plan (PackageAction[] actions_in, Cancellable? c = null) throws Error {
+            PackageAction[] actions = actions_in;   // async methods don't copy array parameters
             var plan = new Plan (id);
             plan.needs_root = false;
             foreach (var a in actions) {
@@ -289,105 +316,116 @@ namespace SolusSM.Snap {
         }
 
         public async void execute (Plan plan, ProgressSink sink, Cancellable? c = null) throws Error {
-            foreach (var p in plan.to_remove) yield change (p, "remove", null, sink, c);
-            foreach (var p in plan.to_install) {
-                if (!catalog.contains (p.pkg_ref.id)) yield get_details (p.pkg_ref, c);
-                bool classic = str (catalog.lookup (p.pkg_ref.id), "confinement") == "classic";
-                yield change (p, "install", classic ? "classic" : null, sink, c);
+            if (plan.to_remove.length > 0) {
+                var progress = new ChangeProgress (sink, true, plan.to_remove);
+                progress.parts = (int) plan.to_remove.length;
+                foreach (var p in plan.to_remove) {
+                    yield change (p, "remove", null, progress, sink, c);
+                    progress.part++;
+                }
+                if (progress.parts > 1) sink.set_counts (progress.parts, progress.parts);
             }
-            foreach (var p in plan.to_upgrade) yield change (p, "refresh", null, sink, c);
+            if (plan.to_install.length + plan.to_upgrade.length > 0) {
+                var both = new GenericArray<Package> ();
+                foreach (var p in plan.to_install) both.add (p);
+                foreach (var p in plan.to_upgrade) both.add (p);
+                var progress = new ChangeProgress (sink, false, both);
+                progress.parts = (int) plan.to_install.length + (plan.to_upgrade.length > 0 ? 1 : 0);
+                foreach (var p in plan.to_install) {
+                    if (!catalog.contains (p.pkg_ref.id)) yield get_details (p.pkg_ref, c);
+                    bool classic = str (catalog.lookup (p.pkg_ref.id), "confinement") == "classic";
+                    yield change (p, "install", classic ? "classic" : null, progress, sink, c);
+                    progress.part++;
+                }
+                if (plan.to_upgrade.length == 1) yield change (plan.to_upgrade[0], "refresh", null, progress, sink, c);
+                else if (plan.to_upgrade.length > 1) yield refresh_together (plan.to_upgrade, progress, sink, c);
+            }
             yield load (c);
         }
 
-        private async void change (Package p, string action, string? flag, ProgressSink sink, Cancellable? c,
-                                   string? revision = null) throws Error {
+        /*
+         * Several updates as one change: one password, downloads side by side, and
+         * one that fails doesn't stop the others. But snapd refuses the whole
+         * request if one of them can't be updated now (its app is running). Then
+         * each is updated alone, and what failed is reported at the end.
+         */
+        private async void refresh_together (GenericArray<Package> list, ChangeProgress progress, ProgressSink sink,
+                                             Cancellable? c) throws Error {
+            var body = new Json.Object ();
+            body.set_string_member ("action", "refresh");
+            var snaps = new Json.Array ();
+            string[] ids = {};
+            foreach (var p in list) { snaps.add_string_element (p.pkg_ref.id); ids += p.pkg_ref.id; }
+            body.set_array_member ("snaps", snaps);
+            sink.log_line ("snap refresh " + string.joinv (" ", ids));
+            string? started = null;
+            try {
+                started = (yield client.post ("/v2/snaps", body, c)).change;
+            } catch (BackendError.FAILED e) {
+                sink.log_line (e.message);
+            }
+            if (started != null) {
+                yield follow (started, progress, c);
+                return;
+            }
+
+            progress.parts += (int) list.length - 1;
+            string[] problems = {};
+            foreach (var p in list) {
+                try {
+                    yield change (p, "refresh", null, progress, sink, c);
+                } catch (BackendError.FAILED e) {
+                    sink.log_line ("[error] " + e.message);
+                    problems += e.message;
+                }
+                progress.part++;
+            }
+            if (problems.length > 0) throw new BackendError.FAILED ("%s", string.joinv ("\n", problems));
+        }
+
+        private async void change (Package p, string action, string? flag, ChangeProgress progress, ProgressSink sink,
+                                   Cancellable? c, string? revision = null) throws Error {
             var body = new Json.Object ();
             body.set_string_member ("action", action);
             if (flag == "classic") body.set_boolean_member ("classic", true);
             if (revision != null) body.set_string_member ("revision", revision);
-            sink.set_phase (action == "remove" ? Phase.REMOVING : Phase.INSTALLING);
-            sink.set_current_item ("%s %s".printf (action, p.name));
+            sink.set_current_item (p.name);
             sink.log_line ("snap %s %s%s".printf (action, p.pkg_ref.id, revision != null ? " (revision " + revision + ")" : ""));
             var r = yield client.post ("/v2/snaps/" + Uri.escape_string (p.pkg_ref.id, null, true), body, c);
             if (r.change == null) throw new BackendError.FAILED ("snapd did not start a change");
-            yield follow (r.change, p, sink, c);
+            yield follow (r.change, progress, c);
         }
 
-        /* One step per kind of change; see follow (). */
+        /* The same steps as Flatpak and eopkg; see ChangeProgress. */
         public override PlanStep[] plan_steps (Plan plan) {
             PlanStep[] r = {};
             if (plan.to_remove.length > 0) r += new PlanStep (Phase.REMOVING);
-            if (plan.to_install.length + plan.to_upgrade.length > 0) r += new PlanStep (Phase.INSTALLING);
+            if (plan.to_install.length + plan.to_upgrade.length > 0) {
+                r += new PlanStep (Phase.DOWNLOADING);
+                r += new PlanStep (Phase.INSTALLING);
+            }
             return r;
         }
 
-        /* The snap a task's summary names ('Download snap "core24" ...'), by the package's name if it is the package. */
-        private static string snap_in (string summary, Package p) {
-            int a = summary.index_of ("\"");
-            int b = a >= 0 ? summary.index_of ("\"", a + 1) : -1;
-            if (b <= a + 1) return p.name;
-            var snap = summary.substring (a + 1, b - a - 1);
-            return snap == p.pkg_ref.id ? p.name : snap;
-        }
-
-        /*
-         * Polls a change until it's done and reports its tasks. A change is one
-         * step (Installing or Removing): snapd interleaves downloads and setup
-         * tasks, also of the snaps it pulls in (core24, snapd), so its tasks are
-         * shown on the item line, not as steps. Each task is logged once.
-         */
-        private async void follow (string change_id, Package p, ProgressSink sink, Cancellable? c) throws Error {
-            var logged = new HashTable<string, bool> (str_hash, str_equal);
-            var downloading = new HashTable<string, bool> (str_hash, str_equal);
+        /* Polls a change until it's done. */
+        private async void follow (string change_id, ChangeProgress progress, Cancellable? c) throws Error {
+            int64 last_answer = get_monotonic_time ();
             while (true) {
-                var r = yield client.get_json ("/v2/changes/" + change_id, c);
-                var o = r.object ();
-                int64 done_sum = 0, total_sum = 0;
-                string? doing = null, doing_download = null;
-                if (o.has_member ("tasks")) {
-                    var tasks = o.get_array_member ("tasks");
-                    for (uint i = 0; i < tasks.get_length (); i++) {
-                        var t = tasks.get_object_element (i);
-                        var id = t.get_string_member_with_default ("id", i.to_string ());
-                        var status = t.get_string_member_with_default ("status", "");
-                        var summary = t.get_string_member_with_default ("summary", "");
-                        int64 done = 0, total = 1;
-                        if (t.has_member ("progress")) {
-                            var pr = t.get_object_member ("progress");
-                            done = pr.get_int_member_with_default ("done", 0);
-                            total = int64.max (1, pr.get_int_member_with_default ("total", 1));
-                        }
-                        if (status == "Done") done = total;
-                        done_sum += done * 100 / total;
-                        total_sum += 100;
-
-                        if ((status == "Doing" || status == "Done") && !logged.contains (id)) {
-                            logged.insert (id, true);
-                            sink.log_line (summary);
-                        }
-                        bool download = t.get_string_member_with_default ("kind", "") == "download-snap"
-                                        || summary.has_prefix ("Download");
-                        if (download && total > 1) {
-                            var name = snap_in (summary, p);
-                            if (status == "Doing") {
-                                if (!downloading.contains (id)) {
-                                    downloading.insert (id, true);
-                                    sink.item_started (name, total);
-                                }
-                                sink.item_progress (name, done);
-                                if (doing_download == null)
-                                    doing_download = "%s  %s".printf (name, _("%s of %s").printf (format_size (done), format_size (total)));
-                            } else if (status == "Done" && downloading.contains (id) && downloading.lookup (id)) {
-                                downloading.insert (id, false);
-                                sink.item_finished (name);
-                            }
-                        }
-                        if (status == "Doing" && doing == null) doing = summary;
-                    }
+                Reply r;
+                try {
+                    r = yield client.get_json ("/v2/changes/" + change_id, c);
+                    last_answer = get_monotonic_time ();
+                } catch (Error e) {
+                    // The change goes on in snapd, also over a restart.
+                    if (e is IOError.CANCELLED || e is BackendError.NOT_FOUND || e is BackendError.NOT_AUTHORIZED
+                        || get_monotonic_time () - last_answer > (int64) away_seconds * 1000000) throw e;
+                    debug ("snap: change %s: %s", change_id, e.message);
+                    Timeout.add (uint.max (poll_ms, 10) * 3, follow.callback);
+                    yield;
+                    continue;
                 }
-                var item = doing_download ?? doing;
-                if (item != null) sink.set_current_item (item);
-                if (total_sum > 0) sink.set_progress ((double) done_sum / total_sum);
+                var o = r.object ();
+                progress.update (change_id, o);
                 if (o.get_boolean_member_with_default ("ready", false)) {
                     var status = o.get_string_member_with_default ("status", "");
                     var err = o.get_string_member_with_default ("err", "");
@@ -415,11 +453,17 @@ namespace SolusSM.Snap {
             return r;
         }
 
-        internal async void remove_revision (Json.Object rev, ProgressSink sink, Cancellable? c) throws Error {
-            var name = str (rev, "name");
-            var p = new Package (new PackageRef (id, name), source, name);
-            p.source_key = id;
-            yield change (p, "remove", null, sink, c, str (rev, "revision"));
+        /* Removes old revisions, one change each. */
+        internal async void remove_revisions (GenericArray<Json.Object> list, ProgressSink sink, Cancellable? c) throws Error {
+            if (list.length == 0) return;
+            var progress = new ChangeProgress (sink, true, new GenericArray<Package> ());
+            progress.parts = (int) list.length;
+            foreach (var rev in list) {
+                var name = str (rev, "name");
+                var p = new Package (new PackageRef (id, name), source, name);
+                yield change (p, "remove", null, progress, sink, c, str (rev, "revision"));
+                progress.part++;
+            }
         }
 
         internal static string revision_label (Json.Object o) {
@@ -456,7 +500,7 @@ namespace SolusSM.Snap {
         }
 
         public async void run (ProgressSink sink, Cancellable? c = null) throws Error {
-            foreach (var o in be.old_revisions ()) yield be.remove_revision (o, sink, c);
+            yield be.remove_revisions (be.old_revisions (), sink, c);
             yield be.load (c);
         }
     }

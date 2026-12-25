@@ -2,7 +2,7 @@
  * eopkg maintenance tasks: package cache, orphans, verifying files.
  * Estimates don't need root, running them goes through the helper.
  */
-namespace SolusSM.Eopkg {
+namespace SolSM.Eopkg {
 
     /* What the eopkg tasks share: the backend, and running through the helper. */
     public abstract class EopkgTask : Object, MaintenanceTask {
@@ -85,12 +85,20 @@ namespace SolusSM.Eopkg {
         public override TaskImpact impact { get { return TaskImpact.REVIEW; } }
         public override TaskCategory category { get { return TaskCategory.FREE_SPACE; } }
 
+        /* The packages of the last estimate: nothing else may be removed. */
+        private string[] shown = {};
+
+        public override async void run (ProgressSink sink, Cancellable? c = null) throws Error {
+            yield backend.run_maintenance (step, sink, c, shown);
+        }
+
         public override async TaskEstimate estimate (Cancellable? c = null) throws Error {
             uint64 bytes = 0;
             string[] items = {};
             yield Async.exec (() => { items = backend.find_orphans (out bytes); }, c);
             var est = new TaskEstimate ();
             est.items = items;
+            shown = items;
             est.reclaimable_bytes = bytes;
             est.summary = items.length == 0 ? _("None found")
                                             : ngettext ("%d package", "%d packages", items.length).printf (items.length);

@@ -2,7 +2,7 @@
  * A queued plan with its live state, and the queue that runs them. The UI
  * binds to the properties and listens to `log` for the details view.
  */
-namespace SolusSM {
+namespace SolSM {
 
     public class Transaction : Object, ProgressSink {
         private static uint next_id = 1;

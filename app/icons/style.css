@@ -9,6 +9,10 @@
         headerbar button { border-radius: 6px; }
         headerbar button:checked, headerbar menubutton:checked, headerbar button.toggle:checked {
             box-shadow: none; border-bottom-color: transparent; text-decoration: none; }
+        infobar.sm-notice, infobar.sm-notice > revealer > box { background-color: #ffa348; background-image: none; }
+        infobar.sm-notice label, infobar.sm-notice button { color: #1e1000; text-shadow: none; -gtk-icon-shadow: none; }
+        infobar.sm-notice button { background: none; border-color: transparent; box-shadow: none; }
+        infobar.sm-notice button:hover { background-color: alpha(black, 0.12); }
         .sm-more { color: @theme_selected_bg_color; font-weight: bold; }
         .sm-day { font-weight: bold; font-size: 0.9em; opacity: 0.8; }
         progressbar.sm-thin trough, progressbar.sm-thin progress { min-height: 3px; }

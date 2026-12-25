@@ -1,11 +1,15 @@
-/* BackendRegistry: SourceKind order, extensions attaching whatever the registration order. */
-using SolusSM;
-using SolusSM.Test;
+/* BackendRegistry: SourceKind order, and notes next to the backends. */
+using SolSM;
+using SolSM.Test;
 
-class Notes : Object, UpdateNotesProvider {
+class TestNotes : Object, NotesProvider {
+    private bool here;
+    public TestNotes (bool here) { this.here = here; }
+    public string id { get { return "test"; } }
+    public bool is_available () { return here; }
     public string title { get { return "Notes"; } }
     public string description { get { return ""; } }
-    public async UpdateNotes? fetch_notes (Cancellable? c = null) { return null; }
+    public async Notes? fetch_notes (Cancellable? c = null) { return null; }
 }
 
 string ids (Backend[] list) {
@@ -14,7 +18,21 @@ string ids (Backend[] list) {
     return sb.str;
 }
 
+/* Moving a source where the higher number wins. */
+void priorities () {
+    string[] seen = {};
+    foreach (var t in new string[] { "1 1 1", "3 1 2", "3 2 1", "0 5", "7", "2 2 9 1" }) {
+        int[] n = {};
+        foreach (var x in t.split (" ")) n += int.parse (x);
+        string[] r = {};
+        foreach (var x in SolSM.falling_priorities (n)) r += x.to_string ();
+        seen += string.joinv (" ", r);
+    }
+    check (string.joinv (", ", seen) == "3 2 1, 4 3 2, 3 2 1, 6 5, 7, 11 10 9 1", "priorities: " + string.joinv (", ", seen));
+}
+
 int main () {
+    priorities ();
     // Registered firmware, Flatpak, system: kept in SourceKind order.
     var reg = new BackendRegistry ();
     reg.register (new Mock.MockBackend ("fw", SourceKind.FIRMWARE));
@@ -24,23 +42,19 @@ int main () {
     reg.register (new Mock.MockBackend ("snap", SourceKind.SNAP));
     check (ids (reg.get_backends ()) == "sys,fp,snap,fw", "SourceKind order: " + ids (reg.get_backends ()));
     check (reg.system_backend () == sys, "system backend");
+    int before = reg.get_backends (true).length;
+    GLib.Test.expect_message (null, LogLevelFlags.LEVEL_WARNING, "*the second is ignored*");
+    reg.register (new Mock.MockBackend (sys.id, SourceKind.SYSTEM));
+    check (reg.get_backends (true).length == before, "an id registers only once");
 
-    // An extension added after the backend it extends still finds it...
-    int seen = 0;
-    reg.when_registered ((b) => {
-        seen++;
-        var host = b as UpdateNotesHost;
-        if (host != null && b.source == SourceKind.SYSTEM) host.notes_provider = new Notes ();
-    });
-    check (seen == 4 && sys.update_notes () != null, "hook runs for the backends already there");
+    check (reg.first_busy () == null, "nothing busy");
 
-    // ...and one added before it, too.
+    // Notes stand on their own: they need no backend, only a system they are for.
     var reg2 = new BackendRegistry ();
-    bool attached = false;
-    reg2.when_registered ((b) => { if (b.id == "sys2") attached = true; });
-    reg2.register (new Mock.MockBackend ("sys2", SourceKind.SYSTEM));
-    check (attached, "hook runs for backends registered later");
-    check (reg2.system_backend () != null && reg2.first_busy () == null, "nothing busy");
+    reg2.register_notes (new TestNotes (true));
+    reg2.register_notes (new TestNotes (false));
+    check (reg2.notes_providers ().length == 1, "only notes for this system are kept");
+    check (reg2.notes_providers ()[0].timing () == NotesTiming.ALWAYS, "shown on their own by default");
 
     // No system backend: the app falls back to generic texts.
     var reg3 = new BackendRegistry ();

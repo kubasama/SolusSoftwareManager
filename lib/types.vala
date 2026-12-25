@@ -1,5 +1,5 @@
 /* Plain data shared by the backends and the UI. */
-namespace SolusSM {
+namespace SolSM {
 
     /* A copy of a string list as a string array. GenericArray.data has the wrong C type for string[]. */
     public string[] strv (GenericArray<string> list) {
@@ -24,6 +24,14 @@ namespace SolusSM {
         AVAILABLE,  // in a repo, not installed
         INSTALLED,
         UPDATABLE   // installed, newer version available
+    }
+
+    /* An opened package file, next to the build of that package that is installed. */
+    public enum FileBuild {
+        NEW,     // the package isn't installed
+        NEWER,
+        SAME,    // the same version, built again
+        OLDER
     }
 
     public enum ActionKind {
@@ -114,7 +122,11 @@ namespace SolusSM {
         public string?      runtime           { get; set; default = null; }
         /* Icon file from AppStream. */
         public string?      icon_path         { get; set; default = null; }
+        /* Icon in an online store, used when there is no other: "https://…". */
+        public string?      icon_url          { get; set; default = null; }
         /* Unix times, 0 if unknown. */
+        /* Of an opened file. The backend sets it, as only it can compare its versions. */
+        public FileBuild    file_build        { get; set; default = FileBuild.NEW; }
         public int64        installed_at      { get; set; default = 0; }
         public int64        updated_at        { get; set; default = 0; }
         /* Themed icon name, for things that aren't apps (devices). */
@@ -123,7 +135,7 @@ namespace SolusSM {
         /* Health of installed packages */
         /* Date of the installed build's newest release entry. */
         public DateTime?    last_release      { get; set; default = null; }
-        /* Listed in the repo's <Obsoletes>, so retired by Solus. */
+        /* Listed in the repo's <Obsoletes>, so retired by the distribution. */
         public bool         is_obsolete       { get; set; default = false; }
         /* Local, with no release for a long time. */
         public bool         is_stale          { get; set; default = false; }
@@ -155,20 +167,23 @@ namespace SolusSM {
         MISSING,        // dependency names
         RECIPE,         // "spotify 1.2-3"
         BUILT_LOCALLY,  // no value: built on this computer from the vendor's download
-        REF,            // "app/org.gimp.GIMP/x86_64/stable"
         INSTALLATION,   // Scope.SYSTEM or Scope.USER
         REMOTE,         // "flathub"
         CONFINEMENT,    // "strict", "classic"
         CHANNEL,        // "latest/stable"
         REVISION,       // "123"
         UPDATED_BY,     // "fwupd (uefi_capsule)"
-        APPLIED_ON_RESTART   // no value
+        APPLIED_ON_RESTART,  // no value
+        OWN             // the backend's own label, translated: add_own_fact ()
     }
 
     public class Fact : Object {
         public FactKind kind { get; construct; }
         public string value { get; construct; }
+        /* For OWN. */
+        public string label { get; construct; default = ""; }
         public Fact (FactKind kind, string value = "") { Object (kind: kind, value: value); }
+        public Fact.own (string label, string value) { Object (kind: FactKind.OWN, label: label, value: value); }
     }
 
     /*
@@ -190,7 +205,9 @@ namespace SolusSM {
         UNUSABLE_DURING_UPDATE,  // device
         FROM_FILE,               // package, file name: from a file, not from a source
         THIRD_PARTY_SOURCE,      // package, source: not part of the distribution (a PPA)
-        RESTRICTED_SOURCE        // package, source: licensing restrictions or limited support
+        RESTRICTED_SOURCE,       // package, source: licensing restrictions or limited support
+        ALSO_NEEDED,             // packages: found out only when running it, after the first confirmation
+        OWN_TEXT                 // a sentence of the backend's own, translated
     }
 
     public class PlanWarning : Object {
@@ -232,6 +249,11 @@ namespace SolusSM {
         public void add_fact (FactKind kind, string value = "") {
             facts.add (new Fact (kind, value));
         }
+
+        /* One that only this package manager has. The backend translates the label. */
+        public void add_own_fact (string label, string value) {
+            facts.add (new Fact.own (label, value));
+        }
     }
 
     public errordomain BackendError {
@@ -241,6 +263,9 @@ namespace SolusSM {
         CONFLICT,        // dependency or file conflict
         NOT_FOUND,
         UNSUPPORTED,     // the backend can't do this
+        PLAN_CHANGED,    // execute () would do more than the plan said, so it did nothing. The plan
+                         // now has everything: show it again before running it
+        UNSURE,          // the backend met something it doesn't know and stopped
         FAILED           // anything else, see the message
     }
 }

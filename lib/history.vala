@@ -1,5 +1,5 @@
 /* Past package operations and rolling back to them. */
-namespace SolusSM {
+namespace SolSM {
 
     public class HistoryChange : Object {
         public string name { get; construct; }

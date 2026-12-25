@@ -3,7 +3,7 @@
  * the repo index (about 70 MB). Only <PISI>/<Package> is a record, the
  * index also has <Obsoletes><Package> lists.
  */
-namespace SolusSM.Eopkg {
+namespace SolSM.Eopkg {
 
     public class PisiRecord {
         public string   name = "";
@@ -23,6 +23,8 @@ namespace SolusSM.Eopkg {
         public GenericArray<string> depends = new GenericArray<string> ();
         /* Minimum release for each dependency, 0 if none. */
         public GenericArray<int> depends_min = new GenericArray<int> ();
+        /* Installed packages this one takes the place of (index only, if the rule is by release or name). */
+        public GenericArray<Replaced> replaces = new GenericArray<Replaced> ();
         public uint64   installed_size = 0;
         public uint64   package_size = 0;   // index only
         public string   package_hash = "";  // index only
@@ -31,6 +33,13 @@ namespace SolusSM.Eopkg {
         public int      security_release = 0;
         /* Newest release that requires a restart. */
         public int      restart_release = 0;
+    }
+
+    /* <Replaces>: a package, and which of its releases. */
+    public class Replaced {
+        public string name = "";
+        public int from = 0;
+        public int to = int.MAX;
     }
 
     public delegate void RecordFunc (PisiRecord r);
@@ -44,6 +53,7 @@ namespace SolusSM.Eopkg {
         private bool in_first_update = false;
         private bool capture_obsolete = false;
         private int dep_min = 0;
+        private Replaced? replaced = null;
         private int update_release = 0;     // release of the current <Update>
 
         /* Packages retired by Solus (<Obsoletes>). */
@@ -92,6 +102,16 @@ namespace SolusSM.Eopkg {
             } else if (p == "RuntimeDependencies" && el == "Dependency") {
                 capture = true;
                 dep_min = int.parse (attr (names, values, "releaseFrom") ?? "0");
+            } else if (p == "Replaces" && el == "Package") {
+                // By version is rare; the helper finds those when it asks eopkg.
+                if (attr (names, values, "version") == null && attr (names, values, "versionFrom") == null
+                    && attr (names, values, "versionTo") == null) {
+                    capture = true;
+                    var only = attr (names, values, "release");
+                    replaced = new Replaced ();
+                    replaced.from = int.parse (only ?? attr (names, values, "releaseFrom") ?? "0");
+                    replaced.to = int.parse (only ?? attr (names, values, "releaseTo") ?? int.MAX.to_string ());
+                }
             } else if (p == "Source" && parent (2) == "Package" && el == "Homepage") {
                 capture = true;
             } else if (p == "Packager" && parent (3) == "Package" && (el == "Email" || el == "Name")) {
@@ -136,6 +156,10 @@ namespace SolusSM.Eopkg {
                 case "PackageHash":   cur.package_hash = v; break;
                 case "PackageURI":    cur.package_uri = v; break;
                 }
+            } else if (p == "Replaces" && replaced != null) {
+                replaced.name = v;
+                if (v != "") cur.replaces.add (replaced);
+                replaced = null;
             } else if (p == "Update") {
                 switch (el) {
                 case "Version": cur.version = v; break;

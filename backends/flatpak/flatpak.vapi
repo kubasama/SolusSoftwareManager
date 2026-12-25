@@ -332,7 +332,7 @@ namespace Flatpak {
 		public bool add_install_bundle (GLib.File file, GLib.Bytes? gpg_data) throws GLib.Error;
 		public bool add_install_flatpakref (GLib.Bytes flatpakref_data) throws GLib.Error;
 		[Version (since = "1.3.3.")]
-		public bool add_rebase (string remote, string @ref, string? subpaths, [CCode (array_length = false, array_null_terminated = true)] string[]? previous_ids) throws GLib.Error;
+		public bool add_rebase (string remote, string @ref, string? subpaths, [CCode (array_length = false, array_null_terminated = true, type = "const char**")] string[]? previous_ids) throws GLib.Error;
 		[Version (since = "1.7.1")]
 		public void add_sideload_repo (string path);
 		public bool add_uninstall (string @ref) throws GLib.Error;
@@ -390,9 +390,9 @@ namespace Flatpak {
 		[Version (since = "1.5.2")]
 		public virtual signal bool basic_auth_start (string remote, string realm, GLib.Variant options, int id);
 		public virtual signal int choose_remote_for_ref (string for_ref, string runtime_ref, [CCode (array_length = false, array_null_terminated = true)] string[] remotes);
-		public virtual signal void end_of_lifed (string @ref, string reason, string rebase);
+		public virtual signal void end_of_lifed (string @ref, string? reason, string? rebase);
 		[Version (since = "1.3.2")]
-		public virtual signal bool end_of_lifed_with_rebase (string remote, string @ref, string reason, string rebased_to_ref, [CCode (array_length = false, array_null_terminated = true)] string[] previous_ids);
+		public virtual signal bool end_of_lifed_with_rebase (string remote, string @ref, string? reason, string? rebased_to_ref, [CCode (array_length = false, array_null_terminated = true)] string[] previous_ids);
 		[Version (since = "1.8.0")]
 		public virtual signal void install_authenticator (string remote, string authenticator_ref);
 		public virtual signal void new_operation (Flatpak.TransactionOperation operation, Flatpak.TransactionProgress progress);

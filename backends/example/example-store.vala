@@ -8,7 +8,7 @@
  *   <repo_dir>/extras.json   an optional catalog, switched on in Preferences
  *   <state_dir>/sources.json, installed.json, history.json, cache/
  */
-namespace SolusSM.Example {
+namespace SolSM.Example {
 
     /* A package as a repository file describes it. */
     public class RepoPackage : Object {

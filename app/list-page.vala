@@ -3,7 +3,7 @@
  * Browse and Installed. Subclasses say what a search does and how their
  * rows are made, filled in and opened.
  */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public abstract class ListPage : Gtk.Box {
         protected unowned PageHost host;
@@ -41,6 +41,7 @@ namespace SolusSM.App {
             inner.margin_top = 0;
             inner.add (count);
             results = new Gtk.ScrolledWindow (null, null);
+            Glide.add_to (results);
             results.hscrollbar_policy = Gtk.PolicyType.NEVER;
             results.vexpand = true;
             list = new VirtualList (results, (i) => make_row (i));

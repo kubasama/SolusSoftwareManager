@@ -7,7 +7,7 @@
  * delegates with type = "const gchar**" makes valac emit matching wrappers,
  * so there is nothing to warn about.
  */
-namespace SolusSM.Markup {
+namespace SolSM.Markup {
 
     [CCode (has_typedef = false)]
     public delegate void StartFunc (GLib.MarkupParseContext context, string element_name,

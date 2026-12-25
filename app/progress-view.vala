@@ -16,7 +16,7 @@
  * The main bar never goes backwards. Only the step list scrolls, everything
  * else stays in place.
  */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public class ProgressView : Gtk.Box, ProgressSink {
         public signal void closed ();
@@ -32,6 +32,8 @@ namespace SolusSM.App {
         private Gtk.Expander details;
         private Gtk.TextView log_view;
         private Gtk.Button done_button;
+        private Gtk.Button cancel_button;       // only while waiting for a lock
+        private Transaction? waiting = null;
         private Gtk.Button action_button;
         private Gtk.Label hint;
         private ErrorAction pending_action = ErrorAction.NONE;
@@ -97,6 +99,10 @@ namespace SolusSM.App {
             buttons.halign = Gtk.Align.CENTER;
             buttons.margin_top = 6;
             buttons.height_request = 38;   // reserve space for Done
+            cancel_button = new Gtk.Button.with_label (_("Cancel"));
+            cancel_button.no_show_all = true;
+            cancel_button.clicked.connect (() => { if (waiting != null) waiting.cancel (); });
+            buttons.add (cancel_button);
             buttons.add (action_button);
             buttons.add (done_button);
             top.add (buttons);
@@ -128,6 +134,7 @@ namespace SolusSM.App {
             details.expanded = false;
             done_button.hide ();
             action_button.hide ();
+            cancel_button.hide ();
             hint.hide ();
             bar.visible = true;
             bar.opacity = 1;
@@ -192,13 +199,29 @@ namespace SolusSM.App {
 
         /* Transaction k reports into section k. */
         public void track (Transaction t, int plan_index = 0) {
-            t.notify["phase"].connect (() => { section = plan_index; set_phase (t.phase); });
+            t.notify["phase"].connect (() => {
+                section = plan_index;
+                set_phase (t.phase);
+                // Nothing has started while it waits for another package manager.
+                waiting = t.phase == Phase.WAITING_FOR_LOCK ? t : null;
+                cancel_button.visible = waiting != null;
+            });
             t.notify["fraction"].connect (() => set_progress (t.fraction));
             t.notify["current-item"].connect (() => set_current_item (t.current_item));
             t.counts_changed.connect ((d, n) => set_counts (d, n));
             t.log.connect ((l) => log_line (l));
             t.done.connect (() => {
-                if (t.error != null) return;
+                if (t.error != null || t.phase == Phase.CANCELLED) {
+                    // Not done, whatever comes after it. Nothing has failed if it only has to be confirmed again.
+                    bool failed = t.error != null && !(t.error is BackendError.PLAN_CHANGED);
+                    int at = cur >= 0 && cur < steps.length && steps[cur].section == plan_index ? cur : first_of (plan_index);
+                    for (int i = 0; i < steps.length; i++) {
+                        if (steps[i].section != plan_index) continue;
+                        if (failed && i == at) steps[i].mark_state (StepState.FAILED);
+                        else if (!failed || steps[i].state == StepState.CURRENT) steps[i].mark_state (StepState.PENDING);
+                    }
+                    return;
+                }
                 // Steps that weren't needed count as done.
                 for (int i = 0; i < steps.length; i++)
                     if (steps[i].section == plan_index && steps[i].state != StepState.DONE) {
@@ -207,6 +230,30 @@ namespace SolusSM.App {
                 advance_to (last_of (plan_index) + 1);
             });
             foreach (var l in t.log_history) log_line (l);
+            // It may have started already: what it reported until now was not heard here.
+            if (t.phase != Phase.QUEUED) {
+                section = plan_index;
+                set_phase (t.phase);
+                set_progress (t.fraction);
+                if (t.counts_total > 0) set_counts (t.counts_done, t.counts_total);
+                set_current_item (t.current_item);
+            }
+        }
+
+        /* How the steps stand, like "Solus: done done, Flatpak: current pending". */
+        public string smoke_steps () {
+            string[] r = {};
+            for (int s = 0; s < sections.length; s++) {
+                string t = sections[s] + ":";
+                foreach (var x in steps) if (x.section == s) t += " " + x.state.to_string ().substring ("SOL_SM_APP_STEP_STATE_".length).down ();
+                r += t;
+            }
+            return string.joinv (", ", r);
+        }
+
+        /* The phase of the running step, QUEUED if none runs. */
+        public Phase running_phase () {
+            return cur >= 0 && cur < steps.length ? steps[cur].phase : Phase.QUEUED;
         }
 
         private int last_of (int s) {
@@ -215,9 +262,12 @@ namespace SolusSM.App {
             return r;
         }
 
-        /* Marks the steps before i as done and makes i the current step. */
+        /* Marks its section's steps before i as done and makes i the current step. */
         private void advance_to (int i) {
-            for (int k = 0; k < i && k < steps.length; k++) steps[k].mark_state (StepState.DONE);
+            // Other sections were settled when they ended, not always as done.
+            int s = i < steps.length ? steps[i].section : -1;
+            for (int k = 0; k < i && k < steps.length; k++)
+                if (steps[k].section == s) steps[k].mark_state (StepState.DONE);
             cur = int.min (i, (int) steps.length);
             if (cur < steps.length) {
                 steps[cur].mark_state (StepState.CURRENT);
@@ -232,6 +282,7 @@ namespace SolusSM.App {
             case Phase.QUEUED:
             case Phase.FINISHED:
             case Phase.FAILED:
+            case Phase.CANCELLED:
                 return;
             case Phase.WAITING_FOR_LOCK:
             case Phase.AUTHORIZING:

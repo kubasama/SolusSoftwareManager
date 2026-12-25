@@ -1,4 +1,4 @@
-namespace SolusSM.App {
+namespace SolSM.App {
 
 
     /* A source in the Sources dialog; clicking opens its editor below it. */
@@ -32,7 +32,7 @@ namespace SolusSM.App {
 
             var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 8);
             box.margin = 18;
-            lists = new Gtk.Box (Gtk.Orientation.VERTICAL, 8);
+            lists = new TextBox (8);
             box.add (lists);
             var sw = Util.vscroll (box);
             // The status line stays below the lists, never scrolled away.
@@ -51,7 +51,8 @@ namespace SolusSM.App {
             content.add (new Gtk.Separator (Gtk.Orientation.HORIZONTAL));
             content.add (foot);
             GtkCompat.dialog_content (this).show_all ();
-            fill.begin ();
+            add_sections ();
+            foreach (var sec in sections) fill.begin (sec);
         }
 
         private SourceProvider? provider (string backend_id) {
@@ -60,16 +61,24 @@ namespace SolusSM.App {
             return null;
         }
 
-        private async void fill () {
-            open_row = null;
-            foreach (var c in lists.get_children ()) c.destroy ();
-            var all = yield win.registry.list_sources ();
+        /* One backend's part of the dialog. */
+        private class Section {
+            public string backend_id;
+            public Gtk.Box box = new TextBox (8);
+            public bool filled = false;
+            public int count = 0;
+            public Section (string backend_id) { this.backend_id = backend_id; }
+        }
+
+        private GenericArray<Section> sections = new GenericArray<Section> ();
+        private Gtk.Label none;
+        private bool closed = false;
+
+        /* A section per backend with sources, each with a spinner until its sources are read. */
+        private void add_sections () {
+            destroy.connect (() => closed = true);
             string[] order = {};
-            var by_backend = new HashTable<string, GenericArray<PackageSource>> (str_hash, str_equal);
-            foreach (var s in all) {
-                if (!by_backend.contains (s.backend_id)) { by_backend.insert (s.backend_id, new GenericArray<PackageSource> ()); order += s.backend_id; }
-                by_backend.lookup (s.backend_id).add (s);
-            }
+            foreach (var b in win.registry.get_backends ()) if (b is SourceProvider) order += b.id;
             // Backends in the order of Preferences → Sources, ones without a row there last.
             string[] sorted = {};
             foreach (var key in SourceKinds.in_order (win.settings.source_order ())) {
@@ -78,28 +87,73 @@ namespace SolusSM.App {
             }
             foreach (var bid in order) if (!(bid in sorted)) sorted += bid;
             foreach (var bid in sorted) {
-                var srcs = by_backend.lookup (bid);
-                var form = provider (bid).source_form ();
+                var sec = new Section (bid);
+                sec.box.add (heading (provider (bid).source_form ()));
+                var wait = new Gtk.Spinner ();
+                wait.halign = Gtk.Align.START;
+                wait.start ();
+                sec.box.add (wait);
+                sections.add (sec);
+                lists.add (sec.box);
+            }
+            none = Util.dim_label (_("No sources found."));
+            none.no_show_all = true;
+            lists.add (none);
+            lists.show_all ();
+        }
+
+        private Section? section_of (string backend_id) {
+            foreach (var sec in sections) if (sec.backend_id == backend_id) return sec;
+            return null;
+        }
+
+        private static Gtk.Widget heading (SourceFormInfo form) {
+            var h = new Gtk.Label (form.list_title);
+            h.xalign = 0;
+            h.get_style_context ().add_class ("sm-section-title");
+            h.margin_top = 6;
+            return h;
+        }
+
+        /*
+         * Shows a backend's sources. Each section fills on its own, so a slow
+         * backend holds up no other. What was there stays until the answer is in.
+         */
+        private async void fill (Section? sec) {
+            if (sec == null) return;
+            var srcs = new GenericArray<PackageSource> ();
+            var p = provider (sec.backend_id);
+            try {
+                foreach (var s in yield p.list_sources ()) srcs.add (s);
+            } catch (Error e) {
+                warning ("%s: list_sources failed: %s", sec.backend_id, e.message);
+            }
+            if (closed) return;
+            if (open_row != null && open_row.is_ancestor (sec.box)) open_row = null;
+            foreach (var c in sec.box.get_children ()) c.destroy ();
+            sec.filled = true;
+            sec.count = srcs.length;
+            if (srcs.length > 0) {
+                var form = p.source_form ();
                 // The priority is either the list order (eopkg) or a number where higher wins (Flatpak).
                 bool by_number = form.highest_priority_first;
                 if (by_number) srcs.sort ((a, b) => b.priority - a.priority);
-                var h = new Gtk.Label (form.list_title);
-                h.xalign = 0;
-                h.get_style_context ().add_class ("sm-section-title");
-                h.margin_top = 6;
-                lists.add (h);
+                sec.box.add (heading (form));
                 if (form.list_note != "") {
                     var note = Util.dim_label (form.list_note);
                     note.xalign = 0;
-                    lists.add (note);
+                    sec.box.add (note);
                 }
                 var lb = Util.framed_list ();
                 lb.row_activated.connect ((r) => toggle (r as SourceRow));
                 for (int i = 0; i < srcs.length; i++) lb.add (source_row (srcs, i, by_number, form));
-                lists.add (lb);
+                sec.box.add (lb);
+                sec.box.show_all ();
             }
-            if (all.length == 0) lists.add (Util.dim_label (_("No sources found.")));
-            lists.show_all ();
+            sec.box.visible = srcs.length > 0;
+            bool any = false;
+            foreach (var x in sections) if (!x.filled || x.count > 0) any = true;
+            none.visible = !any;
         }
 
         /* How a source is named in the dialog: its title, and whose it is. */
@@ -140,6 +194,10 @@ namespace SolusSM.App {
             sw.tooltip_text = _("Use this source");
             sw.state_set.connect ((on) => {
                 if (busy) return true;
+                if (!on && s.essential) {
+                    disable_essential.begin (s);
+                    return true;
+                }
                 change.begin ((on ? _("Enabling %s") : _("Disabling %s")).printf (label_of (s)),
                               on ? Op.ENABLE : Op.DISABLE, s.backend_id, s.name);
                 return true;   // the list is rebuilt afterwards
@@ -242,15 +300,32 @@ namespace SolusSM.App {
 
         private async void move_source (GenericArray<PackageSource> srcs, int i, int dir, bool by_number) {
             var s = srcs[i];
-            var other = srcs[i + dir];
             if (by_number) {
-                // Swap priorities. Equal ones are moved apart by one.
-                int mine = other.priority + (dir < 0 ? 1 : -1);
-                if (dir < 0 && mine <= other.priority) mine = other.priority + 1;
-                yield change (_("Moving %s").printf (label_of (s)), Op.PRIORITY, s.backend_id, s.name, null, mine);
+                // Several can have the same number, so moving one may change others too.
+                PackageSource[] order = {};
+                foreach (var x in srcs) order += x;
+                order[i] = order[i + dir];
+                order[i + dir] = s;
+                int[] numbers = {};
+                foreach (var x in order) numbers += x.priority;
+                numbers = falling_priorities (numbers);
+                PackageSource[] moved = {};
+                for (int k = 0; k < order.length; k++) {
+                    if (order[k].priority == numbers[k]) continue;
+                    order[k].priority = numbers[k];
+                    moved += order[k];
+                }
+                yield change (_("Moving %s").printf (label_of (s)), Op.PRIORITIES, s.backend_id, s.name, null, 0, null, moved);
             } else {
                 yield change (_("Moving %s").printf (label_of (s)), Op.PRIORITY, s.backend_id, s.name, null, i + dir);
             }
+        }
+
+        /* The distribution's own repository: without it there are no system updates. */
+        private async void disable_essential (PackageSource s) {
+            if (yield Util.ask (this, Gtk.MessageType.WARNING, _("Disable %s?").printf (label_of (s)),
+                                _("Required for system updates."), _("Disable"), true))
+                yield change (_("Disabling %s").printf (label_of (s)), Op.DISABLE, s.backend_id, s.name);
         }
 
         private async void remove_source (PackageSource s) {
@@ -262,15 +337,16 @@ namespace SolusSM.App {
             yield change (_("Removing %s").printf (label_of (s)), Op.REMOVE, s.backend_id, s.name);
         }
 
-        private enum Op { ENABLE, DISABLE, PRIORITY, REMOVE, ADD, EDIT }
+        private enum Op { ENABLE, DISABLE, PRIORITY, PRIORITIES, REMOVE, ADD, EDIT }
 
         /* Runs one change, shows errors in the footer and reloads. */
         private async void change (string what, Op op, string backend_id, string name, string? url = null, int prio = 0,
-                                   string? title = null) {
+                                   string? title = null, PackageSource[]? moved_in = null) {
+            PackageSource[] moved = moved_in ?? new PackageSource[0];   // async methods don't copy array parameters
             if (busy) return;
             if (win.busy) {
                 status.label = _("Wait until the current update or check has finished.");
-                yield fill ();   // resets the switches
+                yield fill (section_of (backend_id));   // resets the switches
                 return;
             }
             busy = true;
@@ -288,6 +364,9 @@ namespace SolusSM.App {
                 case Op.ENABLE:   yield p.set_source_enabled (name, true, sink); break;
                 case Op.DISABLE:  yield p.set_source_enabled (name, false, sink); break;
                 case Op.PRIORITY: yield p.set_source_priority (name, prio, sink); break;
+                case Op.PRIORITIES:
+                    foreach (var m in moved) yield p.set_source_priority (m.name, m.priority, sink);
+                    break;
                 case Op.REMOVE:   yield p.remove_source (name, sink); break;
                 case Op.ADD:      yield p.add_source (name, url, sink); break;
                 case Op.EDIT:     yield p.edit_source (name, url, title, sink); break;
@@ -302,7 +381,7 @@ namespace SolusSM.App {
             spinner.stop ();
             lists.sensitive = true;
             busy = false;
-            yield fill ();
+            yield fill (section_of (backend_id));
         }
 
         private Gtk.ComboBoxText? add_kind = null;
@@ -392,6 +471,7 @@ namespace SolusSM.App {
         public PreferencesDialog (Gtk.Window parent, BackendRegistry registry, Settings settings) {
             Object (transient_for: parent, modal: true, use_header_bar: 1, title: _("Preferences"),
                     default_width: 700, default_height: 680);
+            var t0 = get_monotonic_time ();
             this.registry = registry;
             this.settings = settings;
             var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
@@ -406,12 +486,11 @@ namespace SolusSM.App {
             updates.add (notify_row);
             // Only matters with background checks on.
             settings.bind_property ("background-check", notify_row, "sensitive", BindingFlags.SYNC_CREATE);
-            // Update notes, if a backend has them.
-            foreach (var b in registry.get_backends (true)) {
-                var notes = b.update_notes ();
-                if (notes == null) continue;
-                updates.add (switch_row (notes.title, notes.description, "show-sync-notes"));
-                break;
+            foreach (var notes in registry.notes_providers ()) {
+                var on = new Gtk.Switch ();
+                on.active = settings.notes_enabled (notes.id);
+                on.notify["active"].connect (() => settings.set_notes_enabled (notes.id, on.active));
+                updates.add (row_with (notes.title, notes.description, on));
             }
 
             // Sources: on/off, install order and badge color.
@@ -437,39 +516,99 @@ namespace SolusSM.App {
             box.reorder_child (hint_line, box.get_children ().index (sources_list));   // above the list
             fill_sources ();
 
-            var fw = backend_of (SourceKind.FIRMWARE);
-            if (fw != null) {
+            foreach (var fw in registry.get_backends (true)) {
+                if (!(fw is DeviceProvider)) continue;
                 var firmware = section (box, _("Firmware"));
                 var sw = new Gtk.Switch ();
                 sw.active = settings.backend_enabled (fw.id);
                 sw.notify["active"].connect (() => settings.set_backend_enabled (fw.id, sw.active));
-                firmware.add (row_with (_("Firmware updates"), _("Updates for hardware using fwupd."), sw));
-            }
-
-            // Opening package files: one switch per format the installed app declares.
-            var me = new DesktopAppInfo (GLib.Application.get_default ().application_id + ".desktop");
-            var mime = me != null ? me.get_string ("MimeType") : null;
-            string[] declared = mime != null ? mime.split (";") : new string[0];
-            Gtk.ListBox? files = null;
-            foreach (var fp in registry.file_providers ()) {
-                string[] types = {};
-                foreach (var t in fp.file_types ()) if (t in declared) types += t;
-                if (types.length == 0) continue;
-                if (files == null) files = section (box, _("Opening files"));
-                files.add (association_row (me, fp, types));
+                firmware.add (row_with (_("Firmware updates"), ((DeviceProvider) fw).devices_summary (), sw));
             }
 
             var sw = Util.vscroll (new Clamp (box));
             ((Gtk.Box) GtkCompat.dialog_content (this)).add (sw);
             GtkCompat.dialog_content (this).show_all ();
+            Util.report_slow ("building Preferences", t0);
+            // To the first idle moment after it's drawn.
+            map.connect (() => {
+                var shown = get_monotonic_time ();
+                Idle.add (() => { Util.report_slow ("drawing Preferences", shown); return Source.REMOVE; });
+            });
+            destroy.connect (() => gone = true);
+            add_file_section.begin (box);
         }
 
-        private Gtk.Widget association_row (GLib.AppInfo me, FileProvider fp, string[] types) {
+        private bool gone = false;
+
+        /* A format the installed app declares, and whether it opens those files now. */
+        private class Association {
+            public FileProvider provider;
+            public string[] types;
+            public bool on;
+        }
+
+        /*
+         * Opening package files: one switch per format the installed app declares.
+         * GLib reads every applications folder and searches PATH for this, which
+         * takes seconds if one is on a sleeping or network disk. So it's done on
+         * a thread, and the section is added once known.
+         */
+        private async void add_file_section (Gtk.Box box) {
+            var id = GLib.Application.get_default ().application_id + ".desktop";
+            var providers = registry.file_providers ();
+            DesktopAppInfo? me = null;
+            var found = new GenericArray<Association> ();
+            var t0 = get_monotonic_time ();
+            try {
+                yield Async.exec (() => {
+                    me = new DesktopAppInfo (id);
+                    var mime = me != null ? me.get_string ("MimeType") : null;
+                    if (mime == null) return;
+                    string[] declared = mime.split (";");
+                    foreach (var fp in providers) {
+                        string[] types = {};
+                        foreach (var t in fp.file_types ()) if (t in declared) types += t;
+                        if (types.length == 0) continue;
+                        var a = new Association ();
+                        a.provider = fp;
+                        a.types = types;
+                        a.on = is_default_for (me, types);
+                        found.add (a);
+                    }
+                });
+            } catch (Error e) {
+                warning ("file types: %s", e.message);
+            }
+            Util.report_slow ("looking up file associations", t0);
+            if (gone || found.length == 0) return;
+            var files = section (box, _("Opening files"));
+            foreach (var a in found) files.add (association_row (me, a));
+            box.show_all ();
+        }
+
+        private Gtk.Widget association_row (GLib.AppInfo me, Association a) {
+            var fp = a.provider;
             var sw = new Gtk.Switch ();
-            sw.active = is_default_for (me, types);
-            sw.notify["active"].connect (() => set_default_for (me, types, sw.active));
+            sw.active = a.on;
+            file_switches += sw;
+            sw.notify["active"].connect (() => set_default_for (me, a.types, sw.active));
             return row_with (_("Open %s files").printf (fp.file_format ()),
                              _("Associates %s files with this app.").printf (string.joinv (", ", fp.file_suffixes ())), sw);
+        }
+
+        private Gtk.Switch[] file_switches = {};
+
+        /* For the ui-smoke test: how many of the switches make the app the default when turned on. */
+        public int smoke_file_switches () {
+            int n = 0;
+            foreach (var sw in file_switches) {
+                sw.active = false;
+                sw.active = true;
+            }
+            var me = new DesktopAppInfo (GLib.Application.get_default ().application_id + ".desktop");
+            foreach (var fp in registry.file_providers ())
+                if (fp.file_types ().length > 0 && is_default_for (me, fp.file_types ())) n++;
+            return n;
         }
 
         private static bool is_default_for (GLib.AppInfo me, string[] types) {
@@ -566,11 +705,6 @@ namespace SolusSM.App {
         /* Sources */
 
         private Gtk.ListBox sources_list;
-
-        private Backend? backend_of (SourceKind k) {
-            foreach (var b in registry.get_backends (true)) if (b.source == k) return b;
-            return null;
-        }
 
         /* The rows, in the user's order. */
         private SourceOption[] rows () {
@@ -728,8 +862,19 @@ namespace SolusSM.App {
     }
 
     /* The About dialog: the app, then what each backend adds (AboutLine). */
+    /*
+     * A link to an address from outside (a package's website). Only web pages:
+     * anything else, such as file://, is shown as plain text and not opened.
+     */
+    public string web_link (string url) {
+        var shown = Markup.escape_text (url);
+        var scheme = Uri.parse_scheme (url);
+        scheme = scheme != null ? scheme.down () : "";
+        return scheme == "https" || scheme == "http" ? "<a href=\"%s\">%s</a>".printf (shown, shown) : shown;
+    }
+
     public void show_about (Gtk.Window parent, BackendRegistry registry) {
-        var d = (Gtk.Dialog) Object.new (typeof (Gtk.Dialog), "use-header-bar", 1, "title", _("About Software"),
+        var d = (Gtk.Dialog) Object.new (typeof (Gtk.Dialog), "use-header-bar", 1, "title", _("About Software Manager"),
                                          "transient-for", parent, "modal", true);
         d.resizable = false;
         var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 6);
@@ -738,7 +883,7 @@ namespace SolusSM.App {
         var icon = new Gtk.Image.from_icon_name (Util.app_icon_name (), Gtk.IconSize.DIALOG);
         icon.pixel_size = 96;
         box.add (icon);
-        var name = new Gtk.Label ("Software");
+        var name = new Gtk.Label ("Sol Software Manager");
         name.get_style_context ().add_class ("sm-title");
         name.margin_top = 6;
         box.add (name);

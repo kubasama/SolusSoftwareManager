@@ -2,7 +2,7 @@
  * The example package manager's tasks on the Maintenance page. Each says its
  * category and impact; the page groups them and words the buttons.
  */
-namespace SolusSM.Example {
+namespace SolSM.Example {
 
     /* Frees the space downloaded packages take. Rolling back needs them, which the description says. */
     public class ClearCacheTask : Object, MaintenanceTask {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A fake snapd with the parts of the REST API that solus-sm uses.
+"""A fake snapd with the parts of the REST API that sol-sm uses.
 
 Usage: fake-snapd.py <socket path>
 
@@ -33,6 +33,7 @@ STORE = {
     "vlc": snap("vlc", "3.0.21", 3700, "VLC", "The ultimate media player", status="available", publisher="VideoLAN"),
 }
 CHANGES = {}
+BUSY = "busy-app"
 LOG = []
 
 def reply(h, status, body, chunked=False):
@@ -58,7 +59,22 @@ def error(h, status, message, kind=""):
     reply(h, status, {"type": "error", "status-code": status, "result": {"message": message, "kind": kind}})
 
 def apply_change(c):
-    name, action, rev = c["snap"], c["action"], c.get("revision")
+    for name in c.get("snaps") or [c["snap"]]:
+        apply_one(name, c["action"], c.get("revision"))
+
+def many_tasks(c):
+    """Several snaps refreshed at once: "vlc" is set up while "firefox" still downloads."""
+    p, out = c["polls"], []
+    for i, n in enumerate(c["snaps"]):
+        last = 3 if i == 0 else 1
+        got = p >= last
+        out += [{"id": f"{n}-d", "kind": "download-snap", "summary": f'Download snap "{n}" (7) from channel "stable"',
+                 "status": "Done" if got else "Doing", "progress": {"done": min(p, last) * 1000, "total": last * 1000}},
+                {"id": f"{n}-l", "kind": "link-snap", "summary": f'Make snap "{n}" (7) available to the system',
+                 "status": "Done" if p >= last + 1 else ("Doing" if got else "Do"), "progress": {"done": 0, "total": 1}}]
+    return out
+
+def apply_one(name, action, rev):
     if action == "remove" and rev:
         INSTALLED[name] = [s for s in INSTALLED[name] if s["revision"] != rev]
     elif action == "remove":
@@ -80,6 +96,8 @@ class H(http.server.BaseHTTPRequestHandler):
         if u.path == "/v2/snaps":
             allrevs = q.get("select") == ["all"]
             out = [s for revs in INSTALLED.values() for s in revs if allrevs or s["status"] == "active"]
+            # Like snapd: the store's data (media) isn't in the list of all revisions.
+            if allrevs: out = [{k: v for k, v in s.items() if k != "media"} for s in out]
             return sync(self, out)
         if u.path == "/v2/find":
             if q.get("select") == ["refresh"]:
@@ -97,8 +115,14 @@ class H(http.server.BaseHTTPRequestHandler):
         if u.path.startswith("/v2/changes/"):
             c = CHANGES.get(u.path.rsplit("/", 1)[1])
             if not c: return error(self, 404, "no such change")
+            # Like a snapd that restarts: a few connections end without a reply.
+            if c["snap"] == "vlc" and c["polls"] == 1 and c.setdefault("away", 0) < 3:
+                c["away"] += 1
+                self.close_connection = True
+                return
             c["polls"] += 1
             p = c["polls"]
+            if c["snap"] == "spotify": p -= 1
             dl = {"id": "2", "kind": "download-snap", "summary": f'Download snap "{c["snap"]}" (7) from channel "stable"',
                   "status": "Done" if p >= 3 else "Doing",
                   "progress": {"label": c["snap"], "done": min(p, 3) * 1000, "total": 3000}}
@@ -114,7 +138,12 @@ class H(http.server.BaseHTTPRequestHandler):
                           "status": "Done" if p >= 3 else ("Doing" if p == 2 else "Do"), "progress": {"done": 0, "total": 1}},
                          {"id": "12", "kind": "setup-profiles", "summary": "Process delayed security backend side effects for affected snaps",
                           "status": "Done" if p >= 3 else ("Doing" if p == 2 else "Do"), "progress": {"done": 0, "total": 1}}] + tasks
+                if p == 0:   # no size until the store has answered
+                    for t in tasks: t["progress"] = {"label": "", "done": 0, "total": 1}
             ready = p >= 3
+            if c.get("snaps") is not None:
+                tasks = many_tasks(c)
+                ready = p >= 4 or not tasks
             if ready and not c["applied"]:
                 apply_change(c); c["applied"] = True
             return sync(self, {"id": c["id"], "status": "Done" if ready else "Doing", "ready": ready,
@@ -128,11 +157,21 @@ class H(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         LOG.append("POST %s %s interaction=%s" % (self.path, json.dumps(body, sort_keys=True),
                                                     self.headers.get("X-Allow-Interaction")))
+        if u.path == "/v2/snaps":
+            # Like snapd: one snap whose app is running fails the whole request.
+            if BUSY in body["snaps"]:
+                return error(self, 400, f'cannot refresh "{BUSY}": snap "{BUSY}" has running apps', "")
+            cid = str(len(CHANGES) + 1)
+            CHANGES[cid] = {"id": cid, "snap": "", "snaps": body["snaps"], "action": body["action"],
+                            "polls": 0, "applied": False}
+            return reply(self, 202, {"type": "async", "status-code": 202, "status": "Accepted", "change": cid})
         name = urllib.parse.unquote(u.path.rsplit("/", 1)[1])
         if name == "denied":
             return error(self, 403, "access denied", "")
         if body.get("action") == "install" and STORE.get(name, {}).get("confinement") == "classic" and not body.get("classic"):
             return error(self, 400, "snap requires classic confinement", "snap-needs-classic")
+        if name == BUSY and body.get("action") == "refresh":
+            return error(self, 400, f'snap "{name}" has running apps', "")
         cid = str(len(CHANGES) + 1)
         CHANGES[cid] = {"id": cid, "snap": name, "action": body["action"], "revision": body.get("revision"),
                         "polls": 0, "applied": False}

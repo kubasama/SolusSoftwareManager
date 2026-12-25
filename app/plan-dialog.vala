@@ -1,11 +1,14 @@
 /* Shows what a change will do before it runs. */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public class PlanDialog : Gtk.Dialog {
         /* Unneeded dependencies selected for removal. */
         private GenericArray<Package> unneeded = new GenericArray<Package> ();
         private HashTable<Package, Gtk.CheckButton> unneeded_checks =
             new HashTable<Package, Gtk.CheckButton> (direct_hash, direct_equal);
+
+        /* Packages found out only when running it. */
+        private GenericSet<string> late = new GenericSet<string> (str_hash, str_equal);
 
         public GenericArray<Package> chosen_unneeded () {
             var r = new GenericArray<Package> ();
@@ -31,6 +34,7 @@ namespace SolusSM.App {
             int64 disk = 0;
             bool reboot = false;
             string[] notes = {};
+            string[] also = {};
             foreach (var p in plans) {
                 foreach (var x in p.to_install) install.add (x);
                 foreach (var x in p.to_upgrade) upgrade.add (x);
@@ -40,11 +44,29 @@ namespace SolusSM.App {
                 download += p.download_size;
                 disk += p.disk_delta;
                 reboot |= p.needs_reboot;
-                foreach (var w in p.warnings) notes += Format.warning (w);
+                foreach (var w in p.warnings) {
+                    if (w.kind == WarningKind.ALSO_NEEDED) {
+                        also += Format.warning (w);
+                        foreach (var n in w.args) late.add (n);
+                    } else {
+                        notes += Format.warning (w);
+                    }
+                }
             }
 
             var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 6);
             box.margin = 18;
+
+            foreach (var text in also) {
+                var l = new Gtk.Label (text);
+                l.wrap = true;
+                l.xalign = 0;
+                l.width_chars = 20;
+                l.max_width_chars = 60;
+                l.margin_bottom = 6;
+                l.get_style_context ().add_class ("error");
+                box.add (l);
+            }
 
             // Totals first.
             var totals = new Gtk.Grid ();
@@ -66,6 +88,16 @@ namespace SolusSM.App {
                 r.get_style_context ().add_class ("reboot");
                 r.halign = Gtk.Align.START;
                 box.add (r);
+            }
+
+            int battery = Power.low_battery ();
+            if (battery >= 0) {
+                var l = new Gtk.Label (_("On battery with %d %% left. Losing power during a change can damage the system: plug in first.").printf (battery));
+                l.wrap = true;
+                l.xalign = 0;
+                l.margin_top = 8;
+                l.get_style_context ().add_class ("error");
+                box.add (l);
             }
 
             // Check free space on / against downloads and growth.
@@ -166,17 +198,19 @@ namespace SolusSM.App {
                 n.ellipsize = Pango.EllipsizeMode.END;
                 n.tooltip_text = p.name;
                 line.add (n);
-                string ver = p.installed_version != null && p.available_version != null
-                             && (p.installed_version != p.available_version || p.installed_release != p.available_release)
-                    ? Format.version_change (p)
-                    : (p.available_version ?? p.installed_version ?? "");
+                string ver = p.available_version ?? p.installed_version ?? "";
+                if (p.installed_version != null && p.available_version != null
+                    && (p.installed_version != p.available_version || p.installed_release != p.available_release))
+                    ver = Format.version_change (p);
                 var v = Util.dim_label (ver);
                 v.hexpand = true;
                 v.xalign = 0;
                 v.ellipsize = Pango.EllipsizeMode.END;
                 line.add (v);
-                // Installed as a dependency.
-                if (!requested.contains (p.pkg_ref.to_string ())) line.add (Util.badge (warn ? _("depends on it") : _("dependency")));
+                // Why it's here if it wasn't asked for.
+                if (late.contains (p.name)) line.add (Util.badge (_("also needed")));
+                else if (warn && p.is_obsolete && !requested.contains (p.pkg_ref.to_string ())) line.add (Util.badge (_("obsolete")));
+                else if (!requested.contains (p.pkg_ref.to_string ())) line.add (Util.badge (warn ? _("depends on it") : _("dependency")));
                 box.add (line);
             }
         }

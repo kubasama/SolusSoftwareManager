@@ -128,4 +128,10 @@ Branch=stable
 Title=Hello Test
 Url=file://$H/hello-repo
 IsRuntime=false
+RuntimeRepo=file://$H/more.flatpakrepo
 REF
+cat > "$H/more.flatpakrepo" <<REPO
+[Flatpak Repo]
+Title=More
+Url=file://$H/more-repo
+REPO

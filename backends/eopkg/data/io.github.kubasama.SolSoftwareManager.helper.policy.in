@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Sol Software Manager</vendor>
+
+  <!-- Install, update, remove, clean up: always asks, then remembers for a few minutes. -->
+  <action id="io.github.kubasama.SolSoftwareManager.helper">
+    <description>Install, update and remove software</description>
+    <message>Authentication is required to change installed software</message>
+    <icon_name>system-software-install</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <!-- pkexec only matches this exact path. -->
+    <annotate key="org.freedesktop.policykit.exec.path">@HELPER_PATH@</annotate>
+  </action>
+
+  <!-- Repositories and Third Party builds bring in software from outside the
+       Solus repository, which runs as root. Always asks, never remembered. -->
+  <action id="io.github.kubasama.SolSoftwareManager.trust">
+    <description>Add software sources, build Third Party apps or install package files</description>
+    <message>Authentication is required to add software from outside the Solus repository</message>
+    <icon_name>system-software-install</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@TRUST_PATH@</annotate>
+  </action>
+
+  <!-- Checking for updates (eopkg update-repo) changes no software: no password
+       for the person at the computer, like PackageKit's refresh-cache. -->
+  <action id="io.github.kubasama.SolSoftwareManager.refresh">
+    <description>Check for software updates</description>
+    <message>Authentication is required to check for updates</message>
+    <icon_name>software-update-available</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@REFRESH_PATH@</annotate>
+  </action>
+</policyconfig>

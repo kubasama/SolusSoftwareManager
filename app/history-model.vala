@@ -2,7 +2,7 @@
  * The update history, shared by the History page and the Maintenance
  * page's summary row. No GTK.
  */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public class HistoryModel : Object {
         public BackendRegistry registry { get; construct; }

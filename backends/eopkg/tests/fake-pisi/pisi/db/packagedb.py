@@ -1,6 +1,8 @@
 class _Pkg:
     def __init__(self, release):
         self.release = release
+        self.packageSize = 1_000_000
+        self.installedSize = 5_000_000
 
 
 class PackageDB:

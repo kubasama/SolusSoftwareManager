@@ -1,0 +1,18 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""
+sol-sm-refresh updates the eopkg repo index and nothing else.
+
+Its polkit action (io.github.kubasama.SolSoftwareManager.refresh) needs no password, so checking for
+updates never asks for one. It takes no input and runs the helper with
+--refresh-only.
+"""
+import os
+import sys
+
+if len(sys.argv) > 1:
+    sys.stderr.write("sol-sm-refresh takes no arguments\n")
+    sys.exit(2)
+
+helper = os.path.join(os.path.dirname(os.path.realpath(__file__)), "sol-sm-helper")
+os.execv(helper, [helper, "--refresh-only"])

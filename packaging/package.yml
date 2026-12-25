@@ -1,11 +1,11 @@
 # Solus package (ypkg). packaging/release.sh fills in version, release and source
 # (release: the last one published; builds use the next number).
-name       : solus-sm
-version    : 0.1.4
-release    : 5
+name       : sol-sm
+version    : 0.2.0
+release    : 6
 source     :
-    - https://github.com/kubasama/SolusSoftwareManager/archive/refs/tags/v0.1.4.tar.gz : SHA256
-homepage   : https://github.com/kubasama/SolusSoftwareManager
+    - https://github.com/kubasama/SolSoftwareManager/archive/refs/tags/v0.2.0.tar.gz : SHA256
+homepage   : https://github.com/kubasama/SolSoftwareManager
 license    : GPL-2.0-or-later
 component  : system.utils
 summary    : Software manager and updater for Solus
@@ -14,11 +14,17 @@ description: |
     the Snap Store; Third Party apps, device firmware (fwupd), update
     notifications, weekly sync notes, update history with roll back, package
     checks and cleanup.
+# The package name up to 0.2.0: eopkg removes it when this one is installed.
+replaces   :
+    - solus-sm
 builddeps  :
     - pkgconfig(gtk+-3.0)
     - pkgconfig(json-glib-1.0)
     - pkgconfig(flatpak)
     - vala
+# git gets the Third Party recipes.
+rundeps    :
+    - git
 setup      : |
     %meson_configure -Dautostart_dir=/usr/share/xdg/autostart
 build      : |

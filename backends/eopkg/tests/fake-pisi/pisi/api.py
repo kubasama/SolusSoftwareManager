@@ -1,4 +1,5 @@
 import os, json
+import pisi
 import pisi.errors
 from pisi.events import Operation
 
@@ -45,13 +46,29 @@ def _simulate(names, op):
                 ph.add_item(n, sizes[n]); ph.update_item(n, done)
             ph.finish_item(n)
     with ui.work_phase(len(names), op, total_units=len(names) * 10) as ph:
+        if os.environ.get("FAKE_PISI_DIES"):
+            os._exit(9)
+        if os.environ.get("FAKE_PISI_PAUSE"):    # long enough for a test to interfere
+            import subprocess, time
+            _log("changing"); time.sleep(1.5)
+            subprocess.run(["sh", "-c", "echo from a package script; echo again >&2"], check=True)
         for n in names:
             ph.add_item(n, 10); ph.update_item(n, 10); ph.finish_item(n)
     ui.info("\x1b[33mUpdating databases...\x1b[0m")
     print("stray print from eopkg internals")  # must not corrupt the JSON stream
+    if os.environ.get("FAKE_PISI_PAUSE"):
+        _log("finished")
     _usysconf()
 
-def list_repos(only_active=True): return ["Solus"]
+def _repos():
+    from pisi.db import repodb
+    return repodb.read()
+def _save(root):
+    from pisi import context
+    import xml.etree.ElementTree as ET
+    ET.ElementTree(root).write(context.config.info_dir() + "/repos")
+def list_repos(only_active=True):
+    return [r.findtext("Name") for r in _repos().findall("Repo") if not only_active or r.findtext("Status") == "active"]
 def update_repos(repos, force=False):
     _log("update_repos", repos)
     with ui.work_phase(len(repos), Operation.REPOUPDATE) as ph:
@@ -76,17 +93,36 @@ def _parallel_worker():
     p.join()
 
 
+def _env(name):
+    return [x for x in os.environ.get(name, "").split(",") if x]
+
+
+def _ask():
+    # FAKE_PISI_ASK: questions asked before anything changes, one per line.
+    for q in os.environ.get("FAKE_PISI_ASK", "").split("\n"):
+        if q and not ui.confirm(pisi.translate(q)):
+            raise pisi.Error("Declined: " + q)
+
+
 def install(packages, reinstall=False):
+    _ask()
     _log("install", packages, reinstall); _simulate(packages, Operation.INSTALL)
+    if os.environ.get("FAKE_PISI_DO_NOTHING"):
+        return
+    _INSTALLED.extend(p for p in packages if not p.endswith(".eopkg") and p not in _INSTALLED)
     if os.environ.get("FAKE_PISI_PARALLEL"):
         _parallel_worker()
     for p in packages:
         if p.endswith(".eopkg") and reinstall and not os.environ.get("FAKE_PISI_IGNORE_FILES"):
             parts = os.path.basename(p)[:-6].rsplit("-", 4)
             INSTALLED_FROM_FILES[parts[0]] = parts[2]
+            _INSTALLED.append(parts[0])
 def upgrade(packages=[]):
     # eopkg 6: obsolete packages are removed first (with usysconf), then the upgrade.
+    _ask()
     _log("upgrade", packages)
+    for n in _env("FAKE_PISI_LOSES"):   # gone without a word
+        _INSTALLED.remove(n)
     if os.environ.get("FAKE_PISI_OBSOLETE"):
         with ui.work_phase(1, Operation.REMOVE) as ph:
             ph.add_item("oldlib", 1); ph.finish_item("oldlib")
@@ -104,20 +140,54 @@ def remove(packages):
     _log("remove", packages)
     with ui.work_phase(len(packages), Operation.REMOVE) as ph:
         for n in packages: ph.add_item(n, 1); ph.finish_item(n)
+    _INSTALLED[:] = [n for n in _INSTALLED if n not in packages]
     _usysconf()
 def remove_orphans(): _log("remove_orphans")
 def rebuild_db(files=False): _log("rebuild_db")
 def delete_cache(): _log("delete_cache"); ui.info("Removing cache file /var/cache/eopkg/packages/x.eopkg...")
-def takeback(op): _log("takeback", op)
+def takeback(op): _ask(); _log("takeback", op)
+
+
+# The planner. FAKE_PISI_NEEDS: extra packages for every install or upgrade,
+# FAKE_PISI_CONFLICTS: removed for one, FAKE_PISI_RETIRED: the repo's <Obsoletes>.
+def get_install_order(packages): return packages + _env("FAKE_PISI_NEEDS")
+def get_upgrade_order(packages): return packages + _env("FAKE_PISI_NEEDS")
+def get_base_upgrade_order(packages): return []
+def get_remove_order(packages, autoremove=False): return packages + _env("FAKE_PISI_NEEDED_BY")
+def get_conflicts(packages): return set(_env("FAKE_PISI_CONFLICTS")), set(), {}
+def list_obsoleted(repo=None): return _env("FAKE_PISI_RETIRED")
+def list_replaces(repo=None): return {"oldname": _env("FAKE_PISI_RENAMED")} if _env("FAKE_PISI_RENAMED") else {}
+def get_takeback_plan(op): return [n + "-1.0-1-1-x86_64" for n in _env("FAKE_PISI_TAKEBACK_BACK")], _env("FAKE_PISI_TAKEBACK_REMOVES")
+# Like the real one, add_repo takes a position and ignores it: a new repository is always the last.
 def add_repo(name, url, at=None):
-    _log("add_repo", name, url, at)
-    # FAKE_PISI_ADD_REPO_FAIL: only the first add fails, so putting it back works.
-    if os.environ.get("FAKE_PISI_ADD_REPO_FAIL") and not os.environ.get("_FAKE_ADD_FAILED"):
-        os.environ["_FAKE_ADD_FAILED"] = "1"
-        raise RuntimeError("add_repo failed")
-def remove_repo(name): _log("remove_repo", name)
-def set_repo_activity(name, active): _log("set_repo_activity", name, active)
-def update_repo(name, force=False): _log("update_repo", name)
+    import xml.etree.ElementTree as ET
+    _log("add_repo", name, url)
+    root = _repos()
+    r = ET.SubElement(root, "Repo")
+    for tag, text in (("Name", name), ("Url", url), ("Status", "active"), ("Media", "remote")):
+        ET.SubElement(r, tag).text = text
+    _save(root)
+def remove_repo(name):
+    _log("remove_repo", name)
+    root = _repos()
+    for r in root.findall("Repo"):
+        if r.findtext("Name") == name: root.remove(r)
+    _save(root)
+def set_repo_activity(name, active):
+    _log("set_repo_activity", name, active)
+    root = _repos()
+    for r in root.findall("Repo"):
+        if r.findtext("Name") == name: r.find("Status").text = "active" if active else "inactive"
+    _save(root)
+def update_repo(name, force=False):
+    from pisi import context
+    _log("update_repo", name)
+    folder = os.path.join(context.config.index_dir(), name)
+    os.makedirs(folder, exist_ok=True)
+    if os.environ.get("FAKE_PISI_OFFLINE"):
+        raise pisi.Error("Error downloading 'eopkg-index.xml.xz'")
+    with open(folder + "/eopkg-index.xml", "w") as f:
+        f.write("new")
 
 
 # verify: FAKE_PISI_BROKEN="a,b" makes those packages fail the check.

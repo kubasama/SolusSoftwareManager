@@ -1,14 +1,9 @@
 /*
  * Device firmware through fwupdmgr. Provides updates, the devices for the
  * Firmware page and fwupd's remotes as sources. fwupd asks polkit itself.
- * SOLUS_SM_FWUPDMGR points tests at a fake fwupdmgr.
+ * SOL_SM_FWUPDMGR points tests at a fake fwupdmgr.
  */
-namespace SolusSM.Firmware {
-
-    internal class RunResult {
-        public int status;
-        public string output;
-    }
+namespace SolSM.Firmware {
 
     internal class Device {
         public Json.Object dev;
@@ -19,8 +14,6 @@ namespace SolusSM.Firmware {
         public string     id           { get { return "fwupd"; } }
         public string     display_name { get { return _("Device firmware"); } }
         public SourceKind source       { get { return SourceKind.FIRMWARE; } }
-        /* fwupd updates one device at a time. */
-        public bool       exclusive    { get { return true; } }
 
         public string short_name () { return _("Firmware"); }
         /* Devices aren't a source of software: the Firmware page and Preferences have their own switch. */
@@ -35,7 +28,7 @@ namespace SolusSM.Firmware {
         private HashTable<string, Device> all_devices = new HashTable<string, Device> (str_hash, str_equal);
 
         public FwupdBackend (string? tool = null) {
-            Object (tool: tool ?? Environment.get_variable ("SOLUS_SM_FWUPDMGR") ?? Environment.find_program_in_path ("fwupdmgr"));
+            Object (tool: tool ?? Environment.get_variable ("SOL_SM_FWUPDMGR") ?? Environment.find_program_in_path ("fwupdmgr"));
         }
 
         public bool is_available () {
@@ -43,36 +36,10 @@ namespace SolusSM.Firmware {
         }
 
         /* Runs fwupdmgr. With a sink, its output goes to the log. */
-        private async RunResult run (string[] args, ProgressSink? sink, Cancellable? c) throws Error {
-            var res = new RunResult ();
+        private async CommandResult run (string[] args, ProgressSink? sink, Cancellable? c) throws Error {
             string[] argv = { tool };
             foreach (var a in args) argv += a;
-            var flags = SubprocessFlags.STDOUT_PIPE | (sink != null ? SubprocessFlags.STDERR_MERGE : SubprocessFlags.STDERR_SILENCE);
-            var launcher = new SubprocessLauncher (flags);
-            launcher.setenv ("LC_ALL", "C.UTF-8", true);   // parseable output
-            var proc = SolusSM.Compat.launcher_spawnv (launcher, argv);
-            if (sink == null) {
-                string? o;
-                yield proc.communicate_utf8_async (null, c, out o, null);
-                res.output = o ?? "";
-                res.status = proc.get_exit_status ();
-                return res;
-            }
-            // fwupdmgr prints its progress as lines.
-            var lines = new DataInputStream (proc.get_stdout_pipe ());
-            var all = new StringBuilder ();
-            string? line;
-            while ((line = yield lines.read_line_utf8_async (Priority.DEFAULT, c)) != null) {
-                foreach (var part in line.split ("\r")) {
-                    var t = part.strip ();
-                    if (t != "") sink.log_line (t);
-                }
-                all.append (line).append_c ('\n');
-            }
-            yield proc.wait_async (c);
-            res.output = all.str;
-            res.status = proc.get_exit_status ();
-            return res;
+            return yield Command.run (argv, sink, c, "C.UTF-8");   // parseable output
         }
 
         /*
@@ -128,6 +95,8 @@ namespace SolusSM.Firmware {
         }
 
         /* DeviceProvider */
+
+        public string devices_summary () { return _("Updates for hardware using fwupd."); }
 
         public async GenericArray<Package> list_devices (Cancellable? c = null) throws Error {
             var r = new GenericArray<Package> ();

@@ -3,7 +3,7 @@
  * swcatalog. The caller passes icon_dirs because cached icons live in
  * different places per catalog.
  */
-namespace SolusSM {
+namespace SolSM {
 
     public class AppInfo {
         public string  id = "";

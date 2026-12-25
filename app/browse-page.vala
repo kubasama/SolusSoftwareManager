@@ -1,5 +1,5 @@
 /* The Browse page: search every source and install. */
-namespace SolusSM.App {
+namespace SolSM.App {
 
     public class BrowsePage : ListPage {
         private Gtk.Stack states;
@@ -7,11 +7,12 @@ namespace SolusSM.App {
         private GenericArray<AppGroup> results_found = new GenericArray<AppGroup> ();
 
         public BrowsePage (PageHost host) {
-            base (host, Util.search_hint (host.registry), 250);
+            base (host, Util.search_hint (host.settings), 250);
             // In the order of Preferences → Sources. Kinds no backend offers are hidden (MainWindow.offer_sources).
             foreach (var k in SourceKinds.all ())
                 if (k.in_browse) filter.add_kind (k.key, k.browse_label ());
             Util.follow_source_order (filter, host.settings);
+            host.settings.backends_changed.connect (() => search.placeholder_text = Util.search_hint (host.settings));
             add (new Clamp (bar));
 
             states = new Gtk.Stack ();

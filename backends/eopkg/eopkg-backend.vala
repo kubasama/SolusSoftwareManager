@@ -8,7 +8,7 @@
  * builds (not in a repo, or a different build than the repo's) are never
  * replaced.
  */
-namespace SolusSM.Eopkg {
+namespace SolSM.Eopkg {
 
     [CCode (cname = "flock", cheader_filename = "sys/file.h")]
     extern int c_flock (int fd, int op);
@@ -19,27 +19,31 @@ namespace SolusSM.Eopkg {
     /* An .eopkg file the user opened: its path and its metadata as an entry. */
     internal class OpenedFile {
         public string path;
+        /* What was opened and shown. The helper installs nothing else. */
+        public string sha256;
+        /* Checksum of its list of files, which tells two builds with the same release apart. "" if it has none. */
+        public string contents;
         public Entry entry;
-        public OpenedFile (string path, Entry entry) { this.path = path; this.entry = entry; }
+        public OpenedFile (string path, string sha256, string contents, Entry entry) {
+            this.path = path;
+            this.sha256 = sha256;
+            this.contents = contents;
+            this.entry = entry;
+        }
     }
 
-    public class EopkgBackend : Object, Backend, SourceProvider, MaintenanceProvider, HistoryProvider, FileProvider,
-                                UpdateNotesHost {
+    public class EopkgBackend : Object, Backend, SourceProvider, MaintenanceProvider, HistoryProvider, FileProvider {
         public string     id           { get { return "eopkg"; } }
         public string     display_name { get { return _("Solus repositories"); } }
         public SourceKind source       { get { return SourceKind.SYSTEM; } }
-        public bool       exclusive    { get { return true; } }
         public bool updates_all_or_nothing () { return true; }
         public bool installs_need_current_system () { return true; }
         public string short_name () { return OFFICIAL_REPO_NAME; }
         public bool can_be_disabled () { return false; }
-        public string search_hint () { return _("Search Solus and Flatpak"); }
         public string tool_name () { return "eopkg"; }
         public string obsolete_note () { return _("Solus has retired this package."); }
 
         public string root { get; construct; }
-        /* Notes shown above the Solus updates, e.g. the weekly sync post. */
-        public UpdateNotesProvider? notes_provider { get; set; default = null; }
         /* eopkg.py, null for the system's. Tests point it elsewhere. */
         public string? build_tool { get; set; default = null; }
         /* A local package with no release for this long is stale. */
@@ -78,9 +82,33 @@ namespace SolusSM.Eopkg {
             providers += p;
         }
 
+        /*
+         * Warns about an eopkg this version of the app wasn't tested with. With an
+         * unknown one the helper refuses changes, so run_helper () doesn't ask for a password.
+         */
+        private string? refused = null;
+
+        public async Notice[] notices () {
+            var report = yield new HelperClient ().eopkg_state ();
+            var state = JsonUtil.str (report, "state");
+            var version = JsonUtil.str (report, "version");
+            Notice[] r = {};
+            refused = null;
+            if (JsonUtil.boolean (report, "unfinished") && !is_busy ())
+                r += new Notice (_("The last change to the installed packages was interrupted. Run “Check installed packages” on the Maintenance page."));
+            if (state == "untested") {
+                r += new Notice (_("Untested version of eopkg (%s). Use this app with caution, or use eopkg in a terminal.").printf (version));
+            } else if (state == "unknown") {
+                refused = version != ""
+                    ? _("Unknown version of eopkg (%s). This app won't change packages until it is updated. Use eopkg in a terminal.").printf (version)
+                    : _("This app can't work with the installed eopkg and won't change packages until it is updated. Use eopkg in a terminal.");
+                r += new Notice (refused);
+            }
+            return r;
+        }
+
         /* Updates page */
 
-        public UpdateNotesProvider? update_notes () { return notes_provider; }
         public string updates_note () { return _("Can't be updated separately."); }
 
         /* Solus, then one group per enabled origin provider. */
@@ -222,25 +250,43 @@ namespace SolusSM.Eopkg {
             return Resolver.orphans (current (), out bytes);
         }
 
-        /* The helper's report for tasks that send one (verify), or null. */
-        public async Json.Object? run_maintenance (string what, ProgressSink sink, Cancellable? c = null) throws Error {
+        /*
+         * The helper's report for tasks that send one (verify), or null.
+         * removes: for tasks that remove packages, which ones.
+         */
+        public async Json.Object? run_maintenance (string what, ProgressSink sink, Cancellable? c = null,
+                                                   string[]? removes_in = null) throws Error {
+            string[]? removes = removes_in;   // async methods don't copy array parameters
             var b = new Json.Builder ();
             b.begin_object ().set_member_name ("maintenance").begin_array ()
-             .add_string_value (what).end_array ().end_object ();
+             .add_string_value (what).end_array ();
+            if (removes != null) Resolver.add_expect (b, {}, {}, removes);
+            b.end_object ();
             return yield run_helper (b.get_root (), sink, c);
         }
 
         /*
          * Runs one helper request, then reloads whatever happened. Returns the
-         * helper's verify report, if it sent one.
+         * helper's verify report, if it sent one. If eopkg would do more than the
+         * request expects, plan is completed and PLAN_CHANGED thrown.
          */
         private async Json.Object? run_helper (Json.Node request, ProgressSink sink, Cancellable? c,
-                                               int64 download_total = 0) throws Error {
+                                               int64 download_total = 0, Plan? plan = null) throws Error {
+            // The helper would refuse too, but only after a password.
+            if (refused != null && request.get_object ().has_member ("expect")) throw new BackendError.UNSURE ("%s", refused);
+            // It would find this out too, but only after a password, and for some requests after one
+            // on every try. The queue waits and tries again.
+            if (is_busy ()) throw new BackendError.LOCKED (_("Another package manager (%s) is running."), tool_name ());
             var client = new HelperClient ();
             client.download_total = download_total;
             try {
                 yield client.run (request, sink, c);
                 return client.verify_report;
+            } catch (BackendError.PLAN_CHANGED e) {
+                if (plan == null) throw new BackendError.UNSURE ("%s", e.message);
+                new Resolver (this, current ()).add_unplanned (plan, client.unplanned_install, client.unplanned_upgrade,
+                                                               client.unplanned_remove);
+                throw e;
             } finally {
                 if (!HelperClient.pretend_mode ()) {
                     sink.set_current_item (_("Reading the package list"));
@@ -320,13 +366,31 @@ namespace SolusSM.Eopkg {
             pkg.is_local = e.origin == Origin.LOCAL || e.origin == Origin.LOCAL_OVERRIDE;
             pkg.source_key = e.origin == Origin.EXTERNAL ? e.provider.source_key ()
                            : pkg.is_local ? KEY_LOCAL : KEY_REPOSITORY;
-            if (ref_id != null && ref_id.has_prefix (FILE_PREFIX)) pkg.origin = Path.get_basename (ref_id);
+            if (ref_id != null && ref_id.has_prefix (FILE_PREFIX)) {
+                pkg.origin = Path.get_basename (ref_id);
+                // What installing the file replaces.
+                var now_there = s.lookup (name);
+                if (now_there != null && now_there.installed != null) {
+                    pkg.installed_version = now_there.installed.version;
+                    pkg.installed_release = now_there.installed.release;
+                    int newer = e.available.release - pkg.installed_release;
+                    pkg.file_build = newer > 0 ? FileBuild.NEWER : (newer < 0 ? FileBuild.OLDER : FileBuild.SAME);
+                }
+            }
             pkg.is_auto_installed = e.auto_installed;
             var ai = s.appinfo.lookup (name);
             if (ai != null) {
                 pkg.appstream_id = ai.id;
-                pkg.launchable = ai.launchable ?? (ai.id.has_suffix (".desktop") ? ai.id : ai.id + ".desktop");
+                // Not in one expression: Vala frees the temporary strings of a nested ?: too early.
+                string start = ai.id;
+                if (!start.has_suffix (".desktop")) start += ".desktop";
+                if (ai.launchable != null) start = ai.launchable;
+                pkg.launchable = start;
                 pkg.icon_path = ai.icon_path;
+            } else if (e.desktop_icon != null) {
+                pkg.launchable = e.desktop_id;
+                if (Path.is_absolute (e.desktop_icon)) pkg.icon_path = e.desktop_icon;
+                else pkg.icon_name = e.desktop_icon;
             }
             if (e.installed != null) {
                 pkg.last_release = e.last_release;
@@ -353,7 +417,7 @@ namespace SolusSM.Eopkg {
         internal bool is_update (string name, Entry e) {
             if (e.installed == null) return false;
             if (e.origin == Origin.REPO)
-                return e.available != null && e.available.release > e.installed.release;
+                return !e.held && e.available != null && e.available.release > e.installed.release;
             if (e.origin == Origin.EXTERNAL) {
                 // Third Party switched off: no updates either.
                 if (e.provider != null && !is_catalog_on (e.provider.id)) return false;
@@ -447,7 +511,7 @@ namespace SolusSM.Eopkg {
             var file = opened_file (r.id);
             string name = file != null ? file.entry.available.name : r.id;
             var e = s.lookup (name);
-            if (file != null && !is_installed_build (e, file.entry.available)) e = file.entry;
+            if (file != null && !is_installed_build (e, file.entry.available, file.contents)) e = file.entry;
             if (e == null || e.installed == null && e.available == null) {
                 var prov = catalog_provider (r.id);
                 if (prov != null) return catalog_details (prov, prov.lookup (r.id));
@@ -506,8 +570,18 @@ namespace SolusSM.Eopkg {
         internal const string FILE_PREFIX = "file:";
         private HashTable<string, OpenedFile> opened = new HashTable<string, OpenedFile> (str_hash, str_equal);
 
-        private static bool is_installed_build (Entry? e, PisiRecord rec) {
-            return e != null && e.installed != null && e.installed.version == rec.version && e.installed.release == rec.release;
+        /* Whether exactly this build is installed, not only the same version and release. */
+        private bool is_installed_build (Entry? e, PisiRecord rec, string contents) {
+            if (e == null || e.installed == null || e.installed.version != rec.version || e.installed.release != rec.release)
+                return false;
+            var list = path ("var/lib/eopkg/package/%s-%s-%d/files.xml".printf (rec.name, rec.version, rec.release));
+            try {
+                uint8[] data;
+                FileUtils.get_data (list, out data);
+                return contents == "" || contents == Checksum.compute_for_data (ChecksumType.SHA256, data);
+            } catch (FileError err) {
+                return true;   // nothing to compare
+            }
         }
 
         internal OpenedFile? opened_file (string id) {
@@ -522,21 +596,36 @@ namespace SolusSM.Eopkg {
         /*
          * Reads an .eopkg's metadata.xml. If that build is already installed,
          * the installed package is returned. Installing goes through
-         * solus-sm-trust (install_files), so it always asks for the password.
+         * sol-sm-trust (install_files), so it always asks for the password.
          */
         public async Package open_file (File file, Cancellable? c = null) throws Error {
             var path = file.get_path ();
             if (path == null) throw new BackendError.UNSUPPORTED (_("Only files on this computer can be installed"));
+            var sha256 = yield Async.run<string> (() => {
+                var sum = new Checksum (ChecksumType.SHA256);
+                var stream = file.read (c);
+                var buf = new uint8[1024 * 1024];
+                ssize_t n;
+                while ((n = stream.read (buf, c)) > 0) sum.update (buf, n);
+                return sum.get_string ();
+            }, c);
             // An .eopkg is a zip archive; Python (which eopkg needs anyway) reads it.
             var p = new Subprocess (SubprocessFlags.STDOUT_PIPE | SubprocessFlags.STDERR_PIPE, "python3", "-I", "-c",
-                "import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read('metadata.xml'))", path);
+                // The checksum of files.xml on the first line, then metadata.xml.
+                "import hashlib, sys, zipfile\n"
+                + "z = zipfile.ZipFile(sys.argv[1])\n"
+                + "s = hashlib.sha256(z.read('files.xml')).hexdigest() if 'files.xml' in z.namelist() else ''\n"
+                + "sys.stdout.buffer.write(s.encode() + b'\\n' + z.read('metadata.xml'))", path);
             Bytes out_b, err_b;
             yield p.communicate_async (null, c, out out_b, out err_b);
             PisiRecord? rec = null;
+            string contents = "";
             if (p.get_successful ()) {
                 var sb = new StringBuilder.sized (out_b.length + 1);
                 sb.append_len ((string) out_b.get_data (), out_b.length);
-                try { new PisiParser ((x) => rec = x).parse_data (sb.str); } catch (Error e) { }
+                int end = sb.str.index_of_char ('\n');
+                contents = sb.str.substring (0, end);
+                try { new PisiParser ((x) => rec = x).parse_data (sb.str.substring (end + 1)); } catch (Error e) { }
             }
             if (rec == null || rec.name == "")
                 throw new BackendError.FAILED (_("%s is not an eopkg package"), file.get_basename ());
@@ -544,12 +633,12 @@ namespace SolusSM.Eopkg {
             var s = current ();
             var now = now_unix ();
             var have = s.lookup (rec.name);
-            if (is_installed_build (have, rec)) return make_package (s, rec.name, have, now);
+            if (is_installed_build (have, rec, contents)) return make_package (s, rec.name, have, now);
             var e = new Entry ();
             e.available = rec;
             e.origin = Origin.LOCAL;
             var id = FILE_PREFIX + path;
-            lock (opened) { opened.insert (id, new OpenedFile (path, e)); }
+            lock (opened) { opened.insert (id, new OpenedFile (path, sha256, contents, e)); }
             return make_package (s, rec.name, e, now, id);
         }
 
@@ -564,19 +653,16 @@ namespace SolusSM.Eopkg {
                 sink.log_line (_("Nothing to do"));
                 return;
             }
-            yield run_helper (request, sink, c, (int64) plan.download_size);
+            yield run_helper (request, sink, c, (int64) plan.download_size, plan);
         }
 
         /* SourceProvider */
 
-        /* A copy, so callers can't change the snapshot. */
         public async GenericArray<PackageSource> list_sources (Cancellable? c = null) throws Error {
-            var r = new GenericArray<PackageSource> ();
-            foreach (var s in current ().repos) r.add (s);
-            return r;
+            return yield Async.run<GenericArray<PackageSource>> (() => loader.read_repos (), c);
         }
 
-        /* Repository changes go through the helper (solus-sm-trust). */
+        /* Repository changes go through the helper (sol-sm-trust). */
         private async void repo_request (string op, string name, string? url, int at, ProgressSink sink,
                                          Cancellable? c) throws Error {
             var b = new Json.Builder ();
@@ -590,6 +676,9 @@ namespace SolusSM.Eopkg {
         }
 
         public async void add_source (string name, string url, ProgressSink s, Cancellable? c = null) throws Error {
+            // The helper refuses it too, but only after the password.
+            foreach (var x in yield list_sources (c))
+                if (x.name == name) throw new BackendError.FAILED (_("There is already a repository named %s"), name);
             yield repo_request ("add", name, url, -1, s, c);
         }
 
@@ -616,7 +705,7 @@ namespace SolusSM.Eopkg {
             f.list_note = "";
             f.add_title = _("Solus repository (eopkg)");
             f.url_placeholder = "https://example.org/repo/eopkg-index.xml.xz";
-            f.url_help = _("Link to its eopkg-index.xml.xz, over https.");
+            f.url_help = _("Link to its eopkg-index.xml.xz over https, or its path on this computer.");
             // helper/repo-url.re, the same file the helper checks with.
             f.url_pattern = Config.REPO_URL_RE;
             return f;
@@ -669,7 +758,13 @@ namespace SolusSM.Eopkg {
         public async void roll_back (HistoryEntry entry, ProgressSink sink, Cancellable? c = null) throws Error {
             if (!entry.can_roll_back) throw new BackendError.UNSUPPORTED (_("Can't go back before the first recorded operation"));
             var b = new Json.Builder ();
-            b.begin_object ().set_member_name ("takeback").add_int_value (entry.id - 1).end_object ();
+            b.begin_object ().set_member_name ("takeback").add_int_value (entry.id - 1);
+            string[] back = {}, gone = {};
+            foreach (var ch in (yield check_rollback (entry, c)).undone) {
+                if (ch.before == "") gone += ch.name; else back += ch.name;
+            }
+            Resolver.add_expect (b, back, {}, gone);
+            b.end_object ();
             yield run_helper (b.get_root (), sink, c);
         }
     }
